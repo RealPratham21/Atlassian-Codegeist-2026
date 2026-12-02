@@ -1,0 +1,7 @@
+vendor_id,vendor_name,current_bank_id,proposed_bank_id,status
+VND-017,Apex Industrial Supplies,DEMO-721,,active
+VND-024,Vertex Technologies,DEMO-319,,active
+VND-042,Meridian Office Solutions,DEMO-483,DEMO-842,pending_change
+VND-056,Summit Logistics,DEMO-516,,active
+VND-071,Northstar Equipment,DEMO-927,,active
+VND-083,Crestline Packaging,DEMO-693,,active

@@ -1,0 +1,8 @@
+employee_id,employee_name,bank_id,status
+EMP-104,James Bennett,DEMO-671,active
+EMP-156,Olivia Parker,DEMO-294,active
+EMP-218,Alex Morgan,DEMO-842,active
+EMP-231,Sophia Reed,DEMO-128,active
+EMP-302,William Brooks,DEMO-437,active
+EMP-345,Charlotte Hayes,DEMO-763,active
+EMP-412,Noah Collins,DEMO-981,inactive
