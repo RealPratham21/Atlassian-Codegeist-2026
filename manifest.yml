@@ -1,22 +1,71 @@
 modules:
+  jira:globalPage:
+    - key: private-match-workspace
+      resource: workspace
+      resolver:
+        function: resolver
+      render: native
+      title: Private Match
   jira:issuePanel:
     - key: private-match-hello-world-panel
       resource: main
       resolver:
         function: resolver
-      viewportSize: medium
-      title: private-match
+      render: native
+      title: Private Match
       icon: https://developer.atlassian.com/platform/forge/images/issue-panel-icon.svg
+  rovo:agent:
+    - key: private-match-diagnostic-agent
+      name: Private Match Diagnostic
+      description: Reads the status of an authorized sample verification request.
+      prompt: |
+        You only retrieve the status of a sample Private Match verification request.
+        Ask for a request ID if none is provided. Use the status action and report
+        its result exactly. An unavailable result means the request cannot be read.
+        Never infer or disclose banking identifiers or request ownership.
+      actions:
+        - private-match-sample-status
+  action:
+    - key: private-match-sample-status
+      name: Get sample verification status
+      function: sample-status
+      actionVerb: GET
+      description: Read the status of a sample verification request when the invoking user is allowed to view it.
+      inputs:
+        requestId:
+          title: Sample request ID
+          type: string
+          required: true
+          description: UUID shown by the Private Match diagnostics panel after creating a sample request.
   function:
     - key: resolver
       handler: index.handler
+    - key: sample-status
+      handler: index.getSampleRequestStatus
 resources:
   - key: main
+    path: src/frontend/index.jsx
+  - key: workspace
+    path: src/frontend/workspace.jsx
+  - key: dataset-manager
     path: static/hello-world/build
 permissions:
   scopes:
     - read:jira-work
+    - read:jira-user
+    - read:content-details:confluence
+    - read:page:confluence
+    - read:graph:user:atlassian
+    - read:graph:team:atlassian
+    - read:graph:issue:jira
+    - read:graph:goal:atlassian
+    - storage:app
 app:
+  compatibility:
+    jira:
+      required: true
+    confluence:
+      required: false
   runtime:
     name: nodejs24.x
     memoryMB: 256

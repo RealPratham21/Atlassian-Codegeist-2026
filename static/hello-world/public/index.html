@@ -1,12 +1,44 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>React App</title>
-  </head>
-  <body>
-    <noscript>You need to enable JavaScript to run this app.</noscript>
-    <div id="root"></div>
-  </body>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Private Match datasets</title></head>
+<body>
+  <main>
+    <h2>Datasets</h2>
+    <p>CSV contents stay in this browser session. Only metadata is registered with Private Match.</p>
+    <div id="message" role="status" hidden></div>
+    <button id="register" type="button">Register dataset</button>
+    <div id="dataset-list"></div>
+    <section id="detail-panel" hidden>
+      <h2>Dataset details</h2><div id="details"></div>
+      <button id="new-version" type="button">Register new version</button>
+      <button id="archive" type="button" class="danger">Archive dataset</button>
+      <section class="card">
+        <h3>Verify a registered snapshot locally</h3>
+        <p>Reselect the original CSV and private recovery JSON. Neither file is sent to Forge.</p>
+        <label>Version <select id="verify-version"></select></label>
+        <label>CSV file <input id="verify-csv" type="file" accept=".csv,text/csv"></label>
+        <label>Recovery JSON <input id="verify-recovery" type="file" accept=".json,application/json"></label>
+        <button id="verify" type="button">Verify selected snapshot</button>
+        <div id="verify-result" role="status" aria-live="polite" hidden></div>
+      </section>
+    </section>
+    <section id="register-panel" class="card" hidden>
+      <h2 id="form-heading">Register dataset</h2>
+      <form id="register-form">
+        <label>Name <input id="name" maxlength="100" required></label>
+        <label>Description <textarea id="description" maxlength="300"></textarea></label>
+        <label>Type <select id="type"><option value="supplier_banking">Supplier banking register</option><option value="employee_payroll">Employee payroll banking register</option></select></label>
+        <label>Local CSV <input id="file" type="file" accept=".csv,text/csv" required></label>
+        <section id="mapping-panel" hidden><h3>Map CSV columns</h3><div id="mapping"></div><button id="prepare" type="button">Validate and prepare</button></section>
+        <section id="validation-panel" hidden>
+          <h3>Local validation</h3><div id="validation"></div>
+          <p>Masked preview of up to five selected records:</p><ul id="preview"></ul>
+          <p>Download the private recovery file and keep it with your original CSV. Losing it prevents later snapshot verification. It contains a secret key.</p>
+          <button id="download-recovery" type="button">Download private recovery file</button>
+        </section>
+        <div class="actions"><button id="save" type="submit" disabled>Register dataset metadata</button><button id="cancel" type="button">Cancel</button></div>
+      </form>
+    </section>
+  </main>
+</body>
 </html>

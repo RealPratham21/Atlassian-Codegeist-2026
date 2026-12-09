@@ -1,0 +1,14 @@
+:root { color-scheme: light dark; font-family: Arial, sans-serif; }
+body { margin: 0; color: #172b4d; background: transparent; }
+main { max-width: 1040px; padding: 8px 4px 28px; }
+h2 { font-size: 1.35rem; margin: 12px 0; } h3 { font-size: 1.05rem; } h4 { margin: 6px 0; }
+p { line-height: 1.45; } .card { border: 1px solid #8590a2; border-radius: 6px; padding: 14px; margin: 14px 0; }
+.card p { margin: 7px 0; } label { display: block; margin: 12px 0; font-weight: 600; }
+input:not([type=file]), select, textarea { display: block; width: min(100%, 590px); box-sizing: border-box; padding: 8px; margin-top: 5px; border: 1px solid #8590a2; border-radius: 3px; background: transparent; color: inherit; }
+input[type=file] { display: block; margin-top: 5px; } textarea { min-height: 65px; }
+button { background: #0c66e4; color: white; border: 0; border-radius: 3px; padding: 9px 13px; margin: 4px 7px 4px 0; cursor: pointer; }
+button:disabled { opacity: .5; cursor: default; } .danger { background: #ae2e24; }
+.actions { margin-top: 14px; } #message, #verify-result { padding: 10px; background: #dffcf0; border-radius: 4px; margin: 8px 0; }
+#message.error, #verify-result.error { background: #ffebe6; } .error-text { color: #ae2e24; }
+[hidden] { display: none !important; }
+@media (prefers-color-scheme: dark) { body { color: #dee4ee; } .card { border-color: #626f86; } #message, #verify-result { color: #172b4d; } }
