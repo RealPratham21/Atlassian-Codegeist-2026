@@ -1,0 +1,79 @@
+function requireOk(response, label) {
+  if (!response.ok) throw new Error(`${label} failed (HTTP ${response.status}).`);
+  return response;
+}
+
+export function createJiraService({ api, route }) {
+  async function getCurrentUser(accountId) {
+    // The resolver's account ID is supplied by Forge. Confirm that Jira's
+    // asUser identity agrees before presenting a profile to the interface.
+    if (!accountId) throw new Error('A signed-in user is required.');
+    const response = await api.asUser().requestJira(route`/rest/api/3/myself`);
+    requireOk(response, 'Jira identity');
+    const user = await response.json();
+    if (user.accountId !== accountId) throw new Error('Jira and Forge identities differ.');
+    return { accountId, displayName: user.displayName, accountType: user.accountType };
+  }
+
+  async function getIssue(issueKey) {
+    if (!/^[A-Z][A-Z0-9_]*-\d+$/.test(issueKey || '')) {
+      throw new Error('Enter a Jira issue key, such as FIN-1.');
+    }
+    const response = await api.asUser().requestJira(
+      route`/rest/api/3/issue/${issueKey}?fields=summary,description,status,labels,project,assignee,reporter,issuelinks`
+    );
+    requireOk(response, 'Jira issue');
+    return response.json();
+  }
+
+  async function context({ accountId, issueKey }) {
+    const [identity, issue] = await Promise.all([getCurrentUser(accountId), getIssue(issueKey)]);
+    return {
+      identity,
+      issue: {
+        id: issue.id,
+        key: issue.key,
+        summary: issue.fields?.summary,
+        description: issue.fields?.description,
+        status: issue.fields?.status?.name,
+        labels: issue.fields?.labels || [],
+        url: issue.self ? new URL(`/browse/${encodeURIComponent(issue.key)}`, issue.self).toString() : null,
+        project: issue.fields?.project && {
+          id: issue.fields.project.id,
+          key: issue.fields.project.key,
+          name: issue.fields.project.name,
+        },
+        assignee: issue.fields?.assignee && {
+          accountId: issue.fields.assignee.accountId,
+          displayName: issue.fields.assignee.displayName,
+        },
+        reporter: issue.fields?.reporter && {
+          accountId: issue.fields.reporter.accountId,
+          displayName: issue.fields.reporter.displayName,
+        },
+        linkedIssues: (issue.fields?.issuelinks || []).map((link) => ({
+          id: link.id,
+          type: link.type?.name,
+          outwardDescription: link.type?.outward,
+          inwardDescription: link.type?.inward,
+          outward: link.outwardIssue && { key: link.outwardIssue.key, summary: link.outwardIssue.fields?.summary },
+          inward: link.inwardIssue && { key: link.inwardIssue.key, summary: link.inwardIssue.fields?.summary },
+        })),
+      },
+    };
+  }
+
+  async function accessProbe(issueKey) {
+    if (!/^[A-Z][A-Z0-9_]*-\d+$/.test(issueKey || '')) {
+      throw new Error('Enter a Jira issue key, such as FIN-1.');
+    }
+    // A 404 is intentionally indistinguishable from a missing issue. Jira
+    // applies project and issue security to this asUser request.
+    const response = await api.asUser().requestJira(route`/rest/api/3/issue/${issueKey}?fields=id`);
+    if (response.status === 403 || response.status === 404) return { accessible: false, httpStatus: response.status };
+    requireOk(response, 'Jira access probe');
+    return { accessible: true, httpStatus: response.status };
+  }
+
+  return { getCurrentUser, getIssue, context, accessProbe };
+}

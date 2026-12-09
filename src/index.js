@@ -1,21 +1,42 @@
-import Resolver from '@forge/resolver';
+import { makeResolver } from '@forge/resolver';
 import api, { route } from '@forge/api';
-const resolver = new Resolver();
+import { kvs } from '@forge/kvs';
+import { createJiraService } from './services/jira.js';
+import { createConfluenceService } from './services/confluence.js';
+import { createGraphService } from './services/graph.js';
+import { createRequestService } from './services/requests.js';
+import { createAuthorizationService } from './backend/authorization.js';
+import { createIdentityService } from './backend/identity.js';
+import { createDiagnosticResolvers } from './backend/diagnostics.js';
+import { createWorkspaceResolvers } from './backend/workspace.js';
+import { createRovoActions } from './backend/rovo.js';
+import { createRequestStore } from './storage/request-store.js';
+import { createContextService } from './services/context.js';
+import { createRecommendationResolvers } from './backend/recommendations.js';
+import { createDatasetStore } from './storage/dataset-store.js';
+import { createDatasetService } from './services/datasets.js';
+import { createDatasetResolvers } from './backend/datasets.js';
 
-resolver.define('fetchLabels', async (req) => {
-  const key = req.context.extension.issue.key;
+// Build each service once per function runtime. Resolver definitions and the
+// Rovo action share these services, including the same request access policy.
+const jira = createJiraService({ api, route });
+const confluence = createConfluenceService({ api, route });
+const graph = createGraphService({ api });
+const authorization = createAuthorizationService({ jira });
+const identity = createIdentityService({ jira, graph });
+const store = createRequestStore({ kvs });
+const requests = createRequestService({ store, authorization });
+const contextService = createContextService({ jira, confluence, graph });
+const datasets = createDatasetService({ store: createDatasetStore({ kvs }), authorization, graph });
 
-  const res = await api.asUser().requestJira(route`/rest/api/3/issue/${key}?fields=labels`);
-
-  const data = await res.json();
-
-  const label = data.fields.labels;
-  if (label == undefined) {
-    console.warn(`${key}: Failed to find labels`);
-    return [];
-  }
-
-  return label;
+export const handler = makeResolver({
+  ...createWorkspaceResolvers({ identity, jira }),
+  ...createDiagnosticResolvers({ jira, confluence, graph, requests }),
+  ...createRecommendationResolvers({ contextService }),
+  ...createDatasetResolvers({ datasets }),
 });
 
-export const handler = resolver.getDefinitions();
+const rovo = createRovoActions({ requests });
+export async function getSampleRequestStatus(payload, context) {
+  return rovo.getSampleRequestStatus(payload, context);
+}

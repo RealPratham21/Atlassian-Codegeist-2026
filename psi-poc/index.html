@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Private Match synthetic PSI proof</title>
+    <style>
+      body { font: 16px system-ui, sans-serif; max-width: 750px; margin: 3rem auto; padding: 0 1rem; }
+      button { padding: .6rem 1rem; margin-right: .5rem; }
+      pre { white-space: pre-wrap; background: #f3f4f6; padding: 1rem; }
+    </style>
+  </head>
+  <body>
+    <h1>Private Match — synthetic PSI proof</h1>
+    <p>Select the repository's two synthetic CSV files. Browser File APIs read them locally; the HTTP server serves code only.</p>
+    <p><label>Supplier register <input id="suppliers" type="file" accept=".csv,text/csv"></label></p>
+    <p><label>Employee register <input id="employees" type="file" accept=".csv,text/csv"></label></p>
+    <button id="positive">Run positive match</button>
+    <button id="negative">Run negative match</button>
+    <pre id="result" aria-live="polite">Ready.</pre>
+    <script src="../node_modules/@openmined/psi.js/psi_wasm_web.js"></script>
+    <script type="module" src="./demo.js"></script>
+  </body>
+</html>
