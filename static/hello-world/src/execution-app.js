@@ -1,10 +1,11 @@
 import { invoke } from '@forge/bridge';
 import { executionValues } from './dataset-utils.mjs';
+import { nextComputationStep } from './execution-state.mjs';
 import { deleteSessionKey, readSessionKey, readSnapshot, saveSessionKey, vaultUnlocked } from './vault.mjs';
 
 const area = document.getElementById('execution-list');
 const status = document.getElementById('execution-status');
-const state = { accountId: null, busy: false };
+const state = { accountId: null, busy: false, loading: false, blockedStep: null };
 const element = (tag, label) => { const item = document.createElement(tag); item.textContent = label; return item; };
 function report(value, error = false) { status.textContent = value; status.className = error ? 'error' : ''; }
 function bytesToBase64(bytes) {
@@ -56,7 +57,7 @@ async function begin(record, datasets) {
         expectedChangeNumber: fresh.changeNumber }).catch(() => {});
       throw error;
     }
-    report('Encrypted PSI request sent. Ask the other owner to refresh and respond.');
+    report('Your private step is complete. Waiting for the other data owner’s browser.');
   } finally { client.delete(); }
 }
 async function respond(record, datasets) {
@@ -75,7 +76,7 @@ async function respond(record, datasets) {
     const fresh = await invoke('collaborationRead', { id: record.id });
     await invoke('executionSubmitResponse', { id: record.id, sessionId: inbox.execution.sessionId,
       expectedChangeNumber: fresh.changeNumber, setup, response });
-    report('Encrypted PSI response sent. Ask the computing owner to finish.');
+    report('Your private step is complete. Waiting for the computing owner’s browser.');
   } finally { server.delete(); }
 }
 async function finish(record) {
@@ -108,38 +109,58 @@ async function fail(record) {
 }
 
 async function refresh() {
+  if (state.loading) return;
+  state.loading = true;
+  try {
   if (!state.accountId) state.accountId = (await invoke('executionIdentity')).accountId;
   const [records, datasets] = await Promise.all([invoke('collaborationList'), invoke('collaborationMyDatasets')]);
   area.replaceChildren();
   const relevant = records.filter((record) => record.protocol && record.contributors.some((item) => item.accountId === state.accountId));
-  if (!relevant.length) area.append(element('p', 'No finalized computation roles assigned to this account.'));
+  if (!relevant.length) area.append(element('p', 'No private verifications need this account right now.'));
+  let next = null;
   for (const record of relevant) {
     const card = element('section', ''); card.className = 'card';
     card.append(element('h3', record.title));
-    const role = record.protocol.clientAccountId === state.accountId ? 'computing client' : 'responding server';
+    const role = record.protocol.clientAccountId === state.accountId ? 'computing owner' : 'responding owner';
     const phase = record.execution?.status?.startsWith('awaiting_') &&
       Date.now() >= Date.parse(record.execution.expiresAt) ? 'expired' : (record.execution?.status || 'not started');
-    card.append(element('p', `${role} · ${record.status} · ${phase} · revision ${record.revision}`));
-    card.append(element('p', `Approved output: ${record.disclosure.permittedOutput}. ${record.protocol.disclosure}`));
+    const stage = record.execution?.status === 'completed' ? 'Completed'
+      : record.status !== 'authorized' ? 'Waiting for participation'
+        : phase === 'awaiting_server_response' ? role === 'responding owner' ? 'Your browser is processing' : 'Waiting for the responding owner'
+          : phase === 'awaiting_client_result' ? role === 'computing owner' ? 'Your browser is finishing' : 'Waiting for the computing owner'
+            : 'Ready to verify';
+    card.append(element('p', `${stage} · ${role}`));
     if (record.execution?.status === 'completed') {
       card.append(element('p', record.execution.result
         ? `Result: ${record.operation === 'overlap' ? (record.execution.result.overlap ? 'overlap' : 'no overlap') : record.execution.result.count}`
         : 'Result restricted to named recipients.'));
     }
-    const button = (label, action) => {
-      const control = element('button', label); control.type = 'button';
-      control.onclick = () => runAction(action); card.append(control);
-    };
-    if (record.readyForComputation && role === 'computing client' &&
-        (!record.execution || ['failed', 'expired'].includes(phase))) {
-      button('Start private computation', () => begin(record, datasets));
+    const step = nextComputationStep(record, state.accountId, vaultUnlocked(state.accountId));
+    if (!state.busy && step) next ||= { key: `${record.id}:${phase}`,
+      action: step === 'begin' ? () => begin(record, datasets)
+        : step === 'respond' ? () => respond(record, datasets) : () => finish(record) };
+    if (record.status === 'authorized' && !vaultUnlocked(state.accountId))
+      card.append(element('p', 'Unlock your local vault above to let this browser continue automatically.'));
+    if (record.status === 'authorized' && phase.startsWith('awaiting_') && state.blockedStep === `${record.id}:${phase}`) {
+      const retry = element('button', 'Retry this step'); retry.type = 'button';
+      retry.onclick = () => { state.blockedStep = null; refresh(); }; card.append(retry);
+      const end = element('button', 'Reset stalled attempt'); end.type = 'button';
+      end.onclick = () => runAction(() => fail(record)); card.append(end);
     }
-    if (phase === 'awaiting_server_response' && role === 'responding server') button('Respond locally', () => respond(record, datasets));
-    if (phase === 'awaiting_client_result' && role === 'computing client') button('Finish locally', () => finish(record));
-    if (phase.startsWith('awaiting_')) button('End this attempt', () => fail(record));
     area.append(card);
   }
+  // Only a mounted, unlocked owner browser can run PSI. Polling lets a tab
+  // resume after navigation or the other owner reconnects without user steps.
+  if (next && state.blockedStep !== next.key) {
+    state.busy = true;
+    try { await next.action(); state.blockedStep = null; }
+    catch (error) { state.blockedStep = next.key; report(error?.message || 'Private step failed.', true); }
+    finally { state.busy = false; setTimeout(() => refresh().catch(() => {}), 0); }
+  }
+  } finally { state.loading = false; }
 }
 document.getElementById('execution-refresh').onclick = () => runAction(refresh);
-window.addEventListener('private-match-vault-unlocked', () => runAction(refresh));
+window.addEventListener('private-match-vault-unlocked', () => { state.blockedStep = null; refresh().catch(() => {}); });
+window.addEventListener('private-match-snapshot-restored', () => { state.blockedStep = null; refresh().catch(() => {}); });
+setInterval(() => { if (!state.busy) refresh().catch((error) => report(error?.message || 'Could not refresh verification.', true)); }, 5000);
 refresh().catch((error) => report(error?.message || 'Could not load sessions.', true));

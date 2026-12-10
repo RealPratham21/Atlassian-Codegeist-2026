@@ -3,11 +3,10 @@
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Private Match datasets</title></head>
 <body>
   <main>
-    <h2>Datasets</h2>
-    <p>CSV contents stay in this browser session. Only metadata is registered with Private Match.</p>
-    <section class="card">
+    <header class="page-heading"><h2>Datasets</h2><p>Your registered datasets and private browser snapshots</p></header>
+    <section class="card vault-card">
       <h3>Local encrypted vault</h3>
-      <p>Unlock with a passphrase to keep exact snapshots encrypted in this browser. Existing versions can be restored once below. Keep the original CSV and recovery JSON as backups.</p>
+      <p>Unlock once per browser session to let your approved verifications run. Keep your original CSV and recovery file as backups.</p>
       <label>Vault passphrase <input id="vault-passphrase" type="password" minlength="12" autocomplete="off"></label>
       <button id="vault-unlock" type="button">Unlock local vault</button>
       <div id="vault-status" role="status" aria-live="polite"></div>
@@ -19,9 +18,10 @@
       <h2>Dataset details</h2><div id="details"></div>
       <button id="new-version" type="button">Register new version</button>
       <button id="archive" type="button" class="danger">Archive dataset</button>
-      <section class="card">
-        <h3>Verify a registered snapshot locally</h3>
-        <p>Reselect the original CSV and private recovery JSON. Neither file is sent to Forge.</p>
+      <button id="restore-toggle" type="button">Restore or reverify a version</button>
+      <section id="restore-panel" class="card" hidden>
+        <h3>Restore an exact version</h3>
+        <p>Select the original CSV and private recovery JSON only when this browser lacks the snapshot. Both files stay here.</p>
         <label>Version <select id="verify-version"></select></label>
         <label>CSV file <input id="verify-csv" type="file" accept=".csv,text/csv"></label>
         <label>Recovery JSON <input id="verify-recovery" type="file" accept=".json,application/json"></label>
@@ -57,9 +57,9 @@
       </form>
     </section>
     <section id="execution-panel" class="card">
-      <h2>Private computation</h2>
-      <p>Each owner runs their own step in their browser. Forge forwards only bounded PSI messages and the approved result.</p>
-      <button id="execution-refresh" type="button">Refresh sessions</button>
+      <h2>Private verification</h2>
+      <p>Approved requests continue automatically while each owner’s browser is open and its local vault is unlocked.</p>
+      <button id="execution-refresh" type="button">Check now</button>
       <div id="execution-list"></div>
       <div id="execution-status" role="status" aria-live="polite"></div>
     </section>

@@ -1,58 +1,76 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import ForgeReconciler, {
-  Frame, Heading, Inline, SectionMessage, Stack, Tab, TabList, TabPanel, Tabs, Text,
+  Button, Frame, Heading, Inline, Link, Lozenge, SectionMessage, Stack, Tab, TabList, TabPanel, Tabs, Text,
 } from '@forge/react';
 import { useBackend } from './api.js';
 import { ErrorView, LoadingView } from './components.jsx';
-import { ApprovalsView, RequestOverview, RequestsView } from './collaboration.jsx';
+import { ApprovalsView, RequestsView } from './collaboration.jsx';
+import { displayDate, requestCounts, requestModel } from './request-model.js';
 
-function Findings({ records, actorId }) {
+function Findings({ records, actorId, onOpen }) {
   const findings = records.filter((record) => record.recipientAccountIds.includes(actorId) && record.execution?.status === 'completed' && record.execution.result);
   return <Stack space="space.150"><Heading size="medium">Findings</Heading>
     {findings.length === 0 && <Text>No completed findings are authorized for your account.</Text>}
-    {findings.map((record) => <Stack key={record.id} space="space.050">
+    {findings.map((record) => <Stack key={record.id} space="space.100">
       <Heading size="small">{record.title}</Heading>
-      <Text>{record.operation === 'overlap'
-        ? record.execution.result.overlap ? 'Overlap detected' : 'No overlap detected'
-        : `${record.execution.result.count} matching identifiers`}</Text>
-      <Text>Request {record.id} · revision {record.revision} · completed {record.execution.completedAt}</Text>
+      <Lozenge appearance="success">{requestModel(record, actorId).outcome}</Lozenge>
+      <Text>{record.purpose}</Text>
+      <Text>Completed {displayDate(record.execution.completedAt)}</Text>
+      {record.originIssueKey && <Link href={`/browse/${record.originIssueKey}`}>Open work item {record.originIssueKey}</Link>}
+      <Button onClick={() => onOpen(record.id)}>View request</Button>
     </Stack>)}
   </Stack>;
 }
 
-function Audit({ records }) {
+function Audit({ records, onOpen }) {
   return <Stack space="space.150"><Heading size="medium">Audit Log</Heading>
-    <Text>Actions on requests visible to your account. No CSV rows, keys, or PSI messages are recorded here.</Text>
+    <Text>Recent activity from requests visible to your account.</Text>
     {records.flatMap((record) => record.activity.map((entry, index) => ({ record, entry, index })))
       .sort((a, b) => b.entry.at.localeCompare(a.entry.at)).slice(0, 100)
-      .map(({ record, entry, index }) => <Text key={`${record.id}-${index}`}>{entry.at} · {record.title} · {entry.type}</Text>)}
+      .map(({ record, entry, index }) => <Stack key={`${record.id}-${index}`} space="space.050">
+        <Text>{displayDate(entry.at)} · {record.participantProfiles?.[entry.actorAccountId] || 'Participant'} {entry.type.replaceAll('_', ' ')}</Text>
+        <Button onClick={() => onOpen(record.id)}>{record.title}</Button>
+      </Stack>)}
   </Stack>;
 }
 
-function Overview({ context, requests }) {
+function Overview({ context, requests, onOpen, onNew }) {
   const { user, teams } = context;
+  const counts = requestCounts(requests, user.accountId);
+  const pending = requests.filter((record) => requestModel(record, user.accountId).pending);
+  const recent = requests.slice(0, 4);
   return <Stack space="space.300">
     <Heading size="medium">Overview</Heading>
-    <Text>Signed in as {user.displayName || user.accountId}.</Text>
-    <Heading size="small">Organizational context</Heading>
+    <Text>Your confidential verification activity</Text>
+    <Inline space="space.300">
+      <Stack space="space.050"><Heading size="small">Your actions</Heading><Text>{counts.pending}</Text></Stack>
+      <Stack space="space.050"><Heading size="small">In progress</Heading><Text>{counts.ongoing}</Text></Stack>
+      <Stack space="space.050"><Heading size="small">Completed</Heading><Text>{counts.completed}</Text></Stack>
+    </Inline>
+    <Button appearance="primary" onClick={onNew}>View verification requests</Button>
+    <Heading size="small">Next actions</Heading>
+    {pending.length === 0 && <Text>No decisions are waiting for you.</Text>}
+    {pending.map((record) => <Button key={record.id} onClick={() => onOpen(record.id)}>
+      {record.title} · {requestModel(record, user.accountId).action}</Button>)}
+    <Heading size="small">Recent requests</Heading>
+    {recent.length === 0 && <Text>No requests yet. Start from a work item or create a standalone request.</Text>}
+    {recent.map((record) => <Button key={record.id} onClick={() => onOpen(record.id)}>
+      {record.title} · {requestModel(record, user.accountId).status}</Button>)}
     {!teams.available && <SectionMessage appearance="warning" title="Team relationships unavailable">
-      <Text>Teamwork Graph could not return memberships. Verification access is never inferred from team membership.</Text>
+      <Text>Team suggestions are unavailable. Named participants can still collaborate.</Text>
     </SectionMessage>}
-    {teams.available && teams.items.length === 0 && <Text>No accessible team memberships were returned.</Text>}
-    {teams.available && teams.items.map((team) =>
-      <Inline key={team.id} space="space.100"><Text>{team.displayName || team.id}</Text></Inline>
-    )}
-    {teams.hasMore && <Text>Additional memberships may be available.</Text>}
-    <RequestOverview records={requests} actorId={user.accountId} />
   </Stack>;
 }
 
 function Workspace() {
   const [tab, setTab] = useState(0);
+  const [focusId, setFocusId] = useState(null);
   const { data, error, loading, reload } = useBackend('workspaceContext');
   const requests = useBackend('collaborationList');
+  useEffect(() => { const timer = setInterval(() => requests.reload(true), 10000);
+    return () => clearInterval(timer); }, [requests.reload]);
+  function openRequest(id) { setFocusId(id); setTab(1); }
   return <Stack space="space.400">
-    <Heading size="large">Private Match</Heading>
     <Text>Confidential verification workspace</Text>
     {loading && <LoadingView />}
     {!loading && error && <ErrorView message={error} onRetry={reload} />}
@@ -66,12 +84,13 @@ function Workspace() {
         <Tab>Findings</Tab>
         <Tab>Audit Log</Tab>
       </TabList>
-      <TabPanel><Overview context={data} requests={requests.data || []} /></TabPanel>
-      <TabPanel><RequestsView records={requests.data || []} actorId={data.user.accountId} onChanged={requests.reload} onExecute={() => setTab(2)} /></TabPanel>
+      <TabPanel><Overview context={data} requests={requests.data || []} onOpen={openRequest} onNew={() => setTab(1)} /></TabPanel>
+      <TabPanel><RequestsView records={requests.data || []} actorId={data.user.accountId} onChanged={requests.reload}
+        onDatasets={() => setTab(2)} focusId={focusId} /></TabPanel>
       <TabPanel><Frame resource="dataset-manager" /></TabPanel>
-      <TabPanel><ApprovalsView records={requests.data || []} actorId={data.user.accountId} onChanged={requests.reload} onExecute={() => setTab(2)} /></TabPanel>
-      <TabPanel><Findings records={requests.data || []} actorId={data.user.accountId} /></TabPanel>
-      <TabPanel><Audit records={requests.data || []} /></TabPanel>
+      <TabPanel><ApprovalsView records={requests.data || []} actorId={data.user.accountId} onOpen={openRequest} /></TabPanel>
+      <TabPanel><Findings records={requests.data || []} actorId={data.user.accountId} onOpen={openRequest} /></TabPanel>
+      <TabPanel><Audit records={requests.data || []} onOpen={openRequest} /></TabPanel>
     </Tabs>}
   </Stack>;
 }

@@ -1,10 +1,11 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Button, Heading, Link, SectionMessage, Spinner, Stack, Text } from '@forge/react';
 import { invoke, router } from '@forge/bridge';
 import { useBackend } from './api.js';
 import { ErrorView, LoadingView } from './components.jsx';
 import { Diagnostics } from './diagnostics.jsx';
-import { RequestDetails, RequestForm } from './collaboration.jsx';
+import { RequestForm } from './collaboration.jsx';
+import { requestModel } from './request-model.js';
 
 export function IssuePanel() {
   const { data, error, loading, reload } = useBackend('issuePanelContext');
@@ -14,6 +15,8 @@ export function IssuePanel() {
   const [reviewOpen, setReviewOpen] = useState(false);
   const [creationMode, setCreationMode] = useState(null);
   const requests = useBackend('collaborationIssueList');
+  useEffect(() => { const timer = setInterval(() => requests.reload(true), 10000);
+    return () => clearInterval(timer); }, [requests.reload]);
 
   async function analyze() {
     setReviewOpen(false);
@@ -42,33 +45,36 @@ export function IssuePanel() {
     {loading && <LoadingView />}
     {!loading && error && <ErrorView message={error} onRetry={reload} />}
     {!loading && data && <Stack space="space.200">
-      <Text>Work item: {data.issue.key} — {data.issue.summary}</Text>
-      <Text>Project: {data.issue.project?.name || data.issue.project?.key || 'Unavailable'}</Text>
-      <Text>Assignee: {data.issue.assignee?.displayName || 'Unassigned'}</Text>
-      <Text>Signed in as {data.identity.displayName || data.identity.accountId}.</Text>
-      <Button appearance="primary" onClick={analyze} isDisabled={analysis.loading}>
-        Analyze this work item
-      </Button>
+      <Text>{data.issue.key} · {data.issue.summary}</Text>
+      <Button onClick={analyze} isDisabled={analysis.loading}>Find verification opportunities</Button>
       {analysis.loading && <Stack space="space.100"><Spinner /><Text>Reading accessible work items and policies…</Text></Stack>}
       {analysis.error && <SectionMessage appearance="error" title="Analysis unavailable"><Text>{analysis.error}</Text></SectionMessage>}
       {analysis.result && <Recommendation result={analysis.result} reviewOpen={reviewOpen}
         onToggleReview={() => setReviewOpen((open) => !open)} />}
-      <Button onClick={() => setCreationMode((mode) => mode === 'manual' ? null : 'manual')}>
-        {creationMode === 'manual' ? 'Hide manual collaboration form' : 'Start confidential collaboration'}
-      </Button>
-      {analysis.result?.recommendation?.status === 'supported' && <Button onClick={() => setCreationMode((mode) => mode === 'proposal' ? null : 'proposal')}>
-        {creationMode === 'proposal' ? 'Hide proposal request form' : 'Create request from this proposal'}
+      {analysis.result?.recommendation?.status === 'supported' && <Button appearance="primary" onClick={() => setCreationMode((mode) => mode === 'proposal' ? null : 'proposal')}>
+        {creationMode === 'proposal' ? 'Close request form' : 'Start suggested verification'}
       </Button>}
+      <Button onClick={() => setCreationMode((mode) => mode === 'manual' ? null : 'manual')}>
+        {creationMode === 'manual' ? 'Close request form' : 'Start a different verification'}
+      </Button>
       {creationMode && <RequestForm key={creationMode} issue
+        actorId={data.identity.accountId}
         proposal={creationMode === 'proposal' ? analysis.result?.recommendation?.proposal : null}
         onCreated={() => { setCreationMode(null); requests.reload(); }} />}
-      <Heading size="small">Requests for this work item</Heading>
+      <Heading size="small">Verification requests</Heading>
       {requests.loading && <Spinner />}
       {requests.error && <SectionMessage appearance="warning"><Text>{requests.error}</Text></SectionMessage>}
       {(requests.data || []).length === 0 && !requests.loading && <Text>No requests visible to your account yet.</Text>}
-      {(requests.data || []).map((record) => <RequestDetails key={`${record.id}-${record.changeNumber}`}
-        record={record} actorId={data.identity.accountId} onChanged={requests.reload} />)}
-      <Button appearance="primary" onClick={openWorkspace}>Open Private Match workspace</Button>
+      {(requests.data || []).map((record) => { const model = requestModel(record, data.identity.accountId);
+        return <Stack key={record.id} space="space.100">
+          <Heading size="small">{record.title}</Heading>
+          <Text>{model.status} · {model.names.join(' and ')}</Text>
+          {model.outcome && <SectionMessage appearance="success" title={model.outcome}>
+            <Text>View the request for authorized details.</Text></SectionMessage>}
+          {model.action && <Text>Next: {model.action}</Text>}
+          <Button onClick={openWorkspace}>Open in Private Match</Button>
+        </Stack>; })}
+      <Button onClick={openWorkspace}>Open Private Match workspace</Button>
       {navigationError && <SectionMessage appearance="error"><Text>{navigationError}</Text></SectionMessage>}
       {data.diagnosticsEnabled && <Button onClick={() => setShowDiagnostics((shown) => !shown)}>
         {showDiagnostics ? 'Hide developer diagnostics' : 'Show developer diagnostics'}
@@ -101,22 +107,14 @@ function Recommendation({ result, reviewOpen, onToggleReview }) {
   return <Stack space="space.200">
     <Heading size="small">Verification opportunity: {proposal.verificationType}</Heading>
     <Text>{recommendation.reason}</Text>
-    <Text>Origin: <SourceLink source={proposal.origin.source} label={proposal.origin.key} /> — {proposal.origin.summary}</Text>
-    {proposal.subject && <Text>Supplier subject: {proposal.subject.name || 'Name to confirm'} ({proposal.subject.reference})</Text>}
-    <Heading size="small">Business context</Heading>
-    {context.dependencies.length === 0 && <Text>No accessible linked work items were returned.</Text>}
-    {context.dependencies.map((item) => <Text key={item.key}>
-      {item.relation || 'Related to'} <SourceLink source={item.source} label={item.key} />: {item.summary} ({item.status || 'status unavailable'})
-    </Text>)}
-    <Heading size="small">Applicable policies</Heading>
-    {proposal.policies.map((policy) => <Stack key={policy.source.id} space="space.050">
-      <SourceLink source={policy.source} label={`${policy.title} · version ${policy.source.version}`} />
-      <Text>{policy.evidenceExcerpt}</Text>
-    </Stack>)}
-    <Button onClick={onToggleReview}>{reviewOpen ? 'Hide verification proposal' : 'Review verification proposal'}</Button>
+    <Button onClick={onToggleReview}>{reviewOpen ? 'Hide supporting context' : 'Review scope and policies'}</Button>
+    {reviewOpen && <Stack space="space.100">
+      {context.dependencies.map((item) => <Text key={item.key}>
+        {item.relation || 'Related to'} <SourceLink source={item.source} label={item.key} />: {item.summary}</Text>)}
+      {proposal.policies.map((policy) => <SourceLink key={policy.source.id} source={policy.source} label={policy.title} />)}
+    </Stack>}
     {reviewOpen && <ProposalReview proposal={proposal} />}
     {(context.warnings || []).map((item) => <Text key={item}>{item}</Text>)}
-    <Text>This is a draft recommendation. It does not grant access, collect records, or start verification.</Text>
   </Stack>;
 }
 
@@ -127,11 +125,10 @@ function ProposalReview({ proposal }) {
     {proposal.datasets.map((dataset) => <Text key={dataset.ownerRole}>
       {dataset.type}: {dataset.fields.join(', ')}. Selection: {dataset.selection}.
     </Text>)}
-    <Heading size="small">Participants and approvals</Heading>
+    <Heading size="small">Suggested participants</Heading>
     {proposal.participants.map((item) => <Text key={item.role}>
       {item.role}: {item.department || 'department to confirm'}; named owner/reviewer to confirm.
     </Text>)}
-    {proposal.approvals.map((item) => <Text key={item.ownerRole}>{item.ownerRole}: {item.decision}.</Text>)}
     <Heading size="small">Disclosure and consequences</Heading>
     {proposal.disclosure.permittedOutputs.map((item) => <Text key={item}>Proposed output: {item}</Text>)}
     {proposal.disclosure.restrictions.map((item) => <Text key={item}>{item}</Text>)}
