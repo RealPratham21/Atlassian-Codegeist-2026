@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { consentScopeDigest, contributionDigest } from './collaboration.js';
 
 const SESSION_MS = 30 * 60 * 1000;
 const MAX_MESSAGE = 180_000;
@@ -33,8 +34,15 @@ export function createExecutionService({ store, datasets, scopeDigest, createId 
     if (record.status !== 'authorized' || !record.protocol ||
         record.protocol.name !== 'openmined-psi-cardinality-v1') throw new Error('Finalize roles and both approvals first.');
     const digest = scopeDigest(record);
-    if (!record.contributors.every((item) => item.approval?.revision === record.revision &&
-        item.approval.scopeDigest === digest)) throw new Error('The approved scope changed.');
+    // New requests authorize the immutable shared scope at participation.
+    // Legacy requests retain their revision-bound approval rule unchanged.
+    const approved = record.workflowVersion === 2
+      ? record.contributors.every((item) => item.contribution && item.approval &&
+          item.approval.scopeDigest === consentScopeDigest(record) &&
+          item.approval.contributionDigest === contributionDigest(item.contribution))
+      : record.contributors.every((item) => item.approval?.revision === record.revision &&
+          item.approval.scopeDigest === digest);
+    if (!approved) throw new Error('The approved scope changed.');
     for (const item of record.contributors) {
       const { version } = await datasets.inspectVersion({ accountId: item.accountId,
         id: item.contribution.datasetId, version: item.contribution.version });

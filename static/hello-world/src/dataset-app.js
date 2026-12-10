@@ -1,6 +1,6 @@
 import { invoke } from '@forge/bridge';
 import { commitmentFor, genericSchema, newSecret, parseTable, prepareDataset, suggestedMapping, toHex, TYPES, verifySnapshot } from './dataset-utils.mjs';
-import { saveSnapshot, unlockVault, vaultUnlocked } from './vault.mjs';
+import { hasSnapshot, saveSnapshot, unlockVault, vaultUnlocked } from './vault.mjs';
 import './style.css';
 
 // CSV bytes and the HMAC key exist only in this Frame's memory or in files the
@@ -43,7 +43,9 @@ async function refreshList() {
     for (const dataset of state.datasets) {
       const card = node('section', '', 'card');
       card.append(node('h3', dataset.name));
-      card.append(node('p', `${TYPES[dataset.type]?.label || dataset.type} · ${dataset.status} · version ${dataset.currentVersion} · ${dataset.versions.at(-1).recordCount} rows`));
+      const available = await hasSnapshot(state.accountId, dataset.id, dataset.currentVersion);
+      card.append(node('p', `${TYPES[dataset.type]?.label || dataset.type} · ${dataset.status} · version ${dataset.currentVersion}`));
+      card.append(node('p', available ? 'Snapshot available in this browser' : 'Local snapshot needs restoration before computation'));
       const button = node('button', 'View details'); button.type = 'button';
       button.onclick = () => details(dataset.id); card.append(button); list.append(card);
     }
@@ -58,15 +60,20 @@ async function details(id) {
     const area = $('details'); area.replaceChildren();
     area.append(node('h3', dataset.name));
     area.append(node('p', dataset.description || 'No description.'));
-    area.append(node('p', `Status: ${dataset.status} · Team context: ${dataset.team?.displayName || 'unavailable or ambiguous'}`));
-    area.append(node('p', `Dataset ID: ${dataset.id}`));
+    area.append(node('p', `Status: ${dataset.status}`));
     for (const version of dataset.versions) {
       const card = node('section', '', 'card');
       card.append(node('h4', `Version ${version.version} · ${new Date(version.createdAt).toLocaleString()}`));
-      card.append(node('p', `${version.recordCount} rows · ${version.selectedCount} selected · ${version.selectionRule}`));
-      card.append(node('p', `Mapped fields: ${Object.entries(version.schema).map(([field, header]) => `${field} → ${header}`).join(', ')}`));
-      card.append(node('p', `Comparison field: ${version.comparisonFields.join(', ')} · HMAC commitment: ${version.commitment.slice(0, 12)}…`));
-      if (version.type === 'generic_csv') card.append(node('p', `Reference: ${version.referenceField || 'none'} · Normalization: ${version.normalization} · Filter: ${version.recordFilter ? `${version.recordFilter.field} equals ${version.recordFilter.value}` : 'none'}`));
+      card.append(node('p', `${version.recordCount} rows · ${version.selectedCount} selected for comparison`));
+      card.append(node('p', `Comparison field: ${version.comparisonFields.join(', ')}`));
+      card.append(node('p', await hasSnapshot(state.accountId, dataset.id, version.version)
+        ? 'Available in this browser' : 'Restore the original CSV and recovery file below when this version is needed.'));
+      const technical = document.createElement('details');
+      technical.append(node('summary', 'Technical version details'));
+      technical.append(node('p', `Selection: ${version.selectionRule}`));
+      technical.append(node('p', `Mapped fields: ${Object.entries(version.schema).map(([field, header]) => `${field} → ${header}`).join(', ')}`));
+      technical.append(node('p', `Integrity commitment: ${version.commitment.slice(0, 12)}…`));
+      card.append(technical);
       area.append(card);
     }
     $('verify-version').replaceChildren(...dataset.versions.map((version) => {
@@ -74,7 +81,8 @@ async function details(id) {
     }));
     $('verify-version').value = String(dataset.currentVersion);
     reportVerification('');
-    show('detail-panel', true); show('new-version', dataset.status === 'active'); show('archive', dataset.status === 'active');
+    show('detail-panel', true); show('restore-panel', false);
+    show('new-version', dataset.status === 'active'); show('archive', dataset.status === 'active');
     report('');
   } catch (error) { report(failure(error), true); }
 }
@@ -209,6 +217,8 @@ async function verify() {
     }
     if (vaultUnlocked(state.accountId)) {
       await saveSnapshot(state.accountId, state.target.id, version.version, bytes, { ...recovery, datasetId: state.target.id });
+      await refreshList();
+      window.dispatchEvent(new Event('private-match-snapshot-restored'));
     }
     reportVerification(`Verified: the CSV and recovery file match registered version ${version.version}.${vaultUnlocked(state.accountId) ? ' Saved to this browser’s encrypted vault.' : ' Unlock the vault and verify again to save it for computation.'}`);
   } catch (error) { reportVerification(failure(error), true); }
@@ -245,6 +255,7 @@ $('download-recovery').onclick = () => {
   state.downloaded = true; $('save').disabled = false; report('Recovery download started. Store it privately, then register metadata.');
 };
 $('verify').onclick = verify;
+$('restore-toggle').onclick = () => show('restore-panel', $('restore-panel').hidden);
 $('verify-version').onchange = () => reportVerification('');
 $('verify-csv').onchange = () => reportVerification('');
 $('verify-recovery').onchange = () => reportVerification('');
@@ -260,7 +271,7 @@ $('vault-unlock').onclick = async () => {
     $('vault-passphrase').value = '';
     $('vault-status').textContent = 'Vault unlocked for this account and browser session.';
     window.dispatchEvent(new Event('private-match-vault-unlocked'));
+    await refreshList();
   } catch (error) { $('vault-status').textContent = failure(error); }
 };
-initializeVault();
-refreshList();
+initializeVault().then(refreshList);

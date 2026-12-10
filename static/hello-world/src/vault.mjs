@@ -68,6 +68,12 @@ export async function unlockVault(accountId, passphrase) {
 
 export function vaultUnlocked(accountId) { return unlocked?.accountId === accountId; }
 
+export async function hasSnapshot(accountId, datasetId, version) {
+  // Availability is local metadata. The encrypted value is never decrypted
+  // until this account unlocks its vault and starts a verification step.
+  return Boolean(await item(keyName(accountId, datasetId, version)));
+}
+
 export async function saveSnapshot(accountId, datasetId, version, bytes, recovery) {
   const key = keyFor(accountId);
   if (!(bytes instanceof Uint8Array) || bytes.length > 10_000_000) throw new Error('Invalid local CSV bytes.');
