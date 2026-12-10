@@ -1,11 +1,12 @@
 import { invoke } from '@forge/bridge';
 import { commitmentFor, genericSchema, newSecret, parseTable, prepareDataset, suggestedMapping, toHex, TYPES, verifySnapshot } from './dataset-utils.mjs';
+import { saveSnapshot, unlockVault, vaultUnlocked } from './vault.mjs';
 import './style.css';
 
 // CSV bytes and the HMAC key exist only in this Frame's memory or in files the
 // owner downloads. Every invoke below sends a deliberately constructed metadata
 // object, never the local table, selected rows, original file, or recovery key.
-const state = { datasets: [], target: null, table: null, bytes: null, prepared: null, recovery: null, downloaded: false };
+const state = { datasets: [], target: null, table: null, bytes: null, prepared: null, recovery: null, downloaded: false, accountId: null };
 const $ = (id) => document.getElementById(id);
 const show = (id, visible) => { $(id).hidden = !visible; };
 const node = (tag, value, className) => {
@@ -155,6 +156,10 @@ async function prepare() {
 async function save(event) {
   event.preventDefault();
   if (!state.downloaded || !state.recovery || state.prepared?.errorCount) return;
+  if (!vaultUnlocked(state.accountId)) {
+    report('Unlock the encrypted local vault before registering this snapshot.', true);
+    return;
+  }
   const metadata = { name: $('name').value.trim(), description: $('description').value.trim(), type: $('type').value,
     schema: state.prepared.schema, recordCount: state.prepared.recordCount, selectedCount: state.prepared.selectedCount,
     normalizationVersion: $('type').value === 'generic_csv' ? 2 : 1,
@@ -163,15 +168,23 @@ async function save(event) {
       referenceField: state.prepared.referenceField, normalization: state.prepared.normalization,
       recordFilter: state.prepared.recordFilter } : {}) };
   $('save').disabled = true;
+  let registered = null;
   try {
     const result = state.target
       ? await invoke('datasetNewVersion', { id: state.target.id, metadata })
       : await invoke('datasetRegister', { metadata });
+    registered = result;
     state.recovery.datasetId = result.id; state.recovery.version = result.currentVersion;
     downloadRecovery(state.recovery, `private-match-${result.id}-v${result.currentVersion}-recovery.json`);
+    await saveSnapshot(state.accountId, result.id, result.currentVersion, state.bytes, state.recovery);
     show('register-panel', false); await refreshList(); await details(result.id);
-    report(`Registered version ${result.currentVersion}. Keep the recovery file and original CSV privately.`);
-  } catch (error) { $('save').disabled = false; report(failure(error), true); }
+    report(`Registered version ${result.currentVersion} and saved it in the encrypted local vault. Keep the recovery file and original CSV privately.`);
+  } catch (error) {
+    if (registered) {
+      show('register-panel', false); await refreshList(); await details(registered.id);
+      report(`Version ${registered.currentVersion} was registered, but its local vault copy failed: ${failure(error)}. Verify the downloaded recovery file and CSV in Dataset details to restore it.`, true);
+    } else { $('save').disabled = false; report(failure(error), true); }
+  }
 }
 
 async function verify() {
@@ -194,7 +207,10 @@ async function verify() {
     if (recovery.version !== version.version || !(await verifySnapshot(bytes, version, recovery))) {
       throw new Error('Snapshot verification failed. The CSV or recovery file differs from this version.');
     }
-    reportVerification(`Verified: the CSV and recovery file match registered version ${version.version}.`);
+    if (vaultUnlocked(state.accountId)) {
+      await saveSnapshot(state.accountId, state.target.id, version.version, bytes, { ...recovery, datasetId: state.target.id });
+    }
+    reportVerification(`Verified: the CSV and recovery file match registered version ${version.version}.${vaultUnlocked(state.accountId) ? ' Saved to this browser’s encrypted vault.' : ' Unlock the vault and verify again to save it for computation.'}`);
   } catch (error) { reportVerification(failure(error), true); }
   finally { button.disabled = false; }
 }
@@ -232,4 +248,19 @@ $('verify').onclick = verify;
 $('verify-version').onchange = () => reportVerification('');
 $('verify-csv').onchange = () => reportVerification('');
 $('verify-recovery').onchange = () => reportVerification('');
+async function initializeVault() {
+  try {
+    state.accountId = (await invoke('executionIdentity')).accountId;
+  } catch (error) { $('vault-status').textContent = failure(error); }
+}
+$('vault-unlock').onclick = async () => {
+  try {
+    if (!state.accountId) throw new Error('Account identity is unavailable.');
+    await unlockVault(state.accountId, $('vault-passphrase').value);
+    $('vault-passphrase').value = '';
+    $('vault-status').textContent = 'Vault unlocked for this account and browser session.';
+    window.dispatchEvent(new Event('private-match-vault-unlocked'));
+  } catch (error) { $('vault-status').textContent = failure(error); }
+};
+initializeVault();
 refreshList();

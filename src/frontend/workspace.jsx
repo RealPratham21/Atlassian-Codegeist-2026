@@ -1,10 +1,33 @@
-import React from 'react';
+import React, { useState } from 'react';
 import ForgeReconciler, {
   Frame, Heading, Inline, SectionMessage, Stack, Tab, TabList, TabPanel, Tabs, Text,
 } from '@forge/react';
 import { useBackend } from './api.js';
-import { ErrorView, FutureSection, LoadingView } from './components.jsx';
+import { ErrorView, LoadingView } from './components.jsx';
 import { ApprovalsView, RequestOverview, RequestsView } from './collaboration.jsx';
+
+function Findings({ records, actorId }) {
+  const findings = records.filter((record) => record.recipientAccountIds.includes(actorId) && record.execution?.status === 'completed' && record.execution.result);
+  return <Stack space="space.150"><Heading size="medium">Findings</Heading>
+    {findings.length === 0 && <Text>No completed findings are authorized for your account.</Text>}
+    {findings.map((record) => <Stack key={record.id} space="space.050">
+      <Heading size="small">{record.title}</Heading>
+      <Text>{record.operation === 'overlap'
+        ? record.execution.result.overlap ? 'Overlap detected' : 'No overlap detected'
+        : `${record.execution.result.count} matching identifiers`}</Text>
+      <Text>Request {record.id} · revision {record.revision} · completed {record.execution.completedAt}</Text>
+    </Stack>)}
+  </Stack>;
+}
+
+function Audit({ records }) {
+  return <Stack space="space.150"><Heading size="medium">Audit Log</Heading>
+    <Text>Actions on requests visible to your account. No CSV rows, keys, or PSI messages are recorded here.</Text>
+    {records.flatMap((record) => record.activity.map((entry, index) => ({ record, entry, index })))
+      .sort((a, b) => b.entry.at.localeCompare(a.entry.at)).slice(0, 100)
+      .map(({ record, entry, index }) => <Text key={`${record.id}-${index}`}>{entry.at} · {record.title} · {entry.type}</Text>)}
+  </Stack>;
+}
 
 function Overview({ context, requests }) {
   const { user, teams } = context;
@@ -25,6 +48,7 @@ function Overview({ context, requests }) {
 }
 
 function Workspace() {
+  const [tab, setTab] = useState(0);
   const { data, error, loading, reload } = useBackend('workspaceContext');
   const requests = useBackend('collaborationList');
   return <Stack space="space.400">
@@ -33,7 +57,7 @@ function Workspace() {
     {loading && <LoadingView />}
     {!loading && error && <ErrorView message={error} onRetry={reload} />}
     {!requests.loading && requests.error && <ErrorView message={requests.error} onRetry={requests.reload} />}
-    {!loading && data && <Tabs id="private-match-workspace">
+    {!loading && data && <Tabs id="private-match-workspace" selected={tab} onChange={setTab}>
       <TabList>
         <Tab>Overview</Tab>
         <Tab>Verification Requests</Tab>
@@ -43,11 +67,11 @@ function Workspace() {
         <Tab>Audit Log</Tab>
       </TabList>
       <TabPanel><Overview context={data} requests={requests.data || []} /></TabPanel>
-      <TabPanel><RequestsView records={requests.data || []} actorId={data.user.accountId} onChanged={requests.reload} /></TabPanel>
+      <TabPanel><RequestsView records={requests.data || []} actorId={data.user.accountId} onChanged={requests.reload} onExecute={() => setTab(2)} /></TabPanel>
       <TabPanel><Frame resource="dataset-manager" /></TabPanel>
-      <TabPanel><ApprovalsView records={requests.data || []} actorId={data.user.accountId} onChanged={requests.reload} /></TabPanel>
-      <TabPanel><FutureSection title="No findings available" description="Only findings authorized for your account will appear here after verification is implemented." /></TabPanel>
-      <TabPanel><FutureSection title="Request activity is shown in each request" description="Execution and disclosure audit entries will appear after those workflows are implemented." /></TabPanel>
+      <TabPanel><ApprovalsView records={requests.data || []} actorId={data.user.accountId} onChanged={requests.reload} onExecute={() => setTab(2)} /></TabPanel>
+      <TabPanel><Findings records={requests.data || []} actorId={data.user.accountId} /></TabPanel>
+      <TabPanel><Audit records={requests.data || []} /></TabPanel>
     </Tabs>}
   </Stack>;
 }

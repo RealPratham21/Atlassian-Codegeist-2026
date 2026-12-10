@@ -198,3 +198,40 @@ export async function verifySnapshot(fileBytes, version, recovery) {
   const actual = await commitmentFor(fileBytes, version.type, version.schema, secret, version);
   return actual === version.commitment;
 }
+
+export async function executionValues(fileBytes, version, recovery, contribution) {
+  // A selected collaboration is bound to one exact registered version. Verify
+  // the HMAC over the original bytes before reading any comparison values.
+  if (recovery.datasetId !== contribution.datasetId || recovery.version !== contribution.version ||
+      contribution.commitment !== version.commitment || contribution.normalization !== (version.normalization || 'identifier-v1') ||
+      !(await verifySnapshot(fileBytes, version, recovery))) {
+    throw new Error('This local snapshot does not match the approved dataset version.');
+  }
+  const csv = new TextDecoder('utf-8', { fatal: true }).decode(fileBytes);
+  const table = parseTable(csv);
+  const prepared = prepareDataset(table, version.type, version.schema, version);
+  if (prepared.errorCount || prepared.recordCount !== version.recordCount || prepared.selectedCount !== version.selectedCount ||
+      !version.comparisonFields.includes(contribution.comparisonField)) {
+    throw new Error('The registered selection or comparison field has changed.');
+  }
+  const normalized = (value) => contribution.normalization === 'identifier-v1'
+    ? normalizeBank(value) : value.normalize('NFKC').trim();
+  const matches = (row, filter) => !filter || (filter.operator === 'equals' &&
+    String(row[filter.field] || '').normalize('NFKC').trim().toLowerCase() ===
+    String(filter.value).normalize('NFKC').trim().toLowerCase());
+  const values = new Set();
+  for (const cells of table.rows) {
+    const row = Object.fromEntries(Object.entries(version.schema).map(([field, header]) =>
+      [field, String(cells[table.headers.indexOf(header)] || '')]));
+    const base = version.type === 'supplier_banking'
+      ? row.status.normalize('NFKC').trim().toLowerCase().replace(/[\s-]+/g, '_') === 'pending_change'
+      : version.type === 'employee_payroll'
+        ? row.status.normalize('NFKC').trim().toLowerCase().replace(/[\s-]+/g, '_') === 'active'
+        : matches(row, version.recordFilter);
+    if (!base || !matches(row, contribution.recordFilter)) continue;
+    const value = normalized(row[contribution.comparisonField]);
+    if (value) values.add(value);
+  }
+  if (values.size < 1 || values.size > 1000) throw new Error('The selected comparison must contain 1 to 1,000 distinct values.');
+  return [...values].sort();
+}

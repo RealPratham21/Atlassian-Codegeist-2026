@@ -105,6 +105,7 @@ function Scope({ record }) {
     <Text>Shared summary: {record.summary}</Text>
     <Text>Operation: {record.operation === 'overlap' ? 'Overlap indicator' : 'Intersection count'}</Text>
     <Text>Permitted output: {record.disclosure.permittedOutput}</Text>
+    {record.protocol && <Text>Protocol roles: {labelFor(record, record.protocol.clientAccountId)} computes; {labelFor(record, record.protocol.serverAccountId)} responds. {record.protocol.disclosure}</Text>}
     <Text>Recipients: {record.recipientAccountIds.length ? record.recipientAccountIds.map((id) => labelFor(record, id)).join(', ') : 'None selected yet'}</Text>
     {record.disclosure.restrictions.map((item, index) => <Text key={index}>Restriction: {item}</Text>)}
     {record.contributors.map((item, index) => <Stack key={item.accountId} space="space.050">
@@ -219,17 +220,37 @@ function Revise({ record, onChanged }) {
   </Stack>;
 }
 
-export function RequestDetails({ record, actorId, onChanged }) {
+export function RequestDetails({ record, actorId, onChanged, onExecute }) {
   const [showRevise, setShowRevise] = useState(false);
+  const eligibleClients = record.contributors.filter((item) => record.recipientAccountIds.includes(item.accountId));
+  const [clientId, setClientId] = useState(record.protocol?.clientAccountId || eligibleClients[0]?.accountId || '');
   const action = useAction(onChanged);
   const isInitiator = record.initiatorAccountId === actorId;
   const owner = record.contributors.find((item) => item.accountId === actorId);
   return <Stack space="space.200">
     <Heading size="small">{record.title}</Heading>
     <Text>{statusLabel(record.status)} · request {record.id}</Text>
-    {record.status === 'authorized' && <Text>{record.readyForComputation ? 'Ready for a future computation step.' : 'A selected dataset version is unavailable; computation is blocked.'}</Text>}
+    {record.status === 'authorized' && <Text>{record.readyForComputation ? 'Ready for private computation in the Datasets tab.' : 'Finalize protocol roles or restore an active dataset version before computation.'}</Text>}
+    {record.execution && <Text>Computation: {record.execution.status} · attempt {record.execution.attempt} of 2</Text>}
+    {record.execution?.result && <Text>Approved finding: {record.operation === 'overlap'
+      ? (record.execution.result.overlap ? 'Overlap detected' : 'No overlap detected')
+      : `${record.execution.result.count} matching identifiers`}</Text>}
+    {record.readyForComputation && owner && onExecute && <Button appearance="primary" onClick={onExecute}>
+      {record.execution ? 'Participate in private computation' : 'Execute private computation'}
+    </Button>}
     {record.originIssueKey && <Text>Origin: {record.originIssueKey}</Text>}
     <Scope record={record} />
+    {isInitiator && record.contributors.every((item) => item.contribution) && eligibleClients.length > 0 &&
+      !['rejected', 'cancelled'].includes(record.status) && (!record.execution || ['failed', 'expired'].includes(record.execution.status)) &&
+      <Stack space="space.100">
+        <Heading size="small">Finalize private computation roles</Heading>
+        <Text>The computing owner must be an authorized result recipient. That owner learns the exact intersection count, even when the shared result is only yes or no. The responding owner learns the computing set size. Saving roles creates a new scope revision and clears both approvals.</Text>
+        <Select options={eligibleClients.map((item) => ({ label: labelFor(record, item.accountId), value: item.accountId }))}
+          value={eligibleClients.find((item) => item.accountId === clientId) ? { label: labelFor(record, clientId), value: clientId } : null}
+          onChange={(option) => setClientId(valueOf(option))} />
+        <Button isDisabled={action.busy || !clientId} onClick={() => action.run('collaborationSetProtocol',
+          { id: record.id, expectedChangeNumber: record.changeNumber, clientAccountId: clientId })}>Save roles and require fresh approvals</Button>
+      </Stack>}
     {record.status === 'draft' && isInitiator && <Button appearance="primary" isDisabled={action.busy}
       onClick={() => action.run('collaborationInvite', { id: record.id, expectedChangeNumber: record.changeNumber })}>Invite selected participants</Button>}
     {isInitiator && !['rejected', 'cancelled'].includes(record.status) && <>
@@ -254,7 +275,7 @@ export function RequestDetails({ record, actorId, onChanged }) {
   </Stack>;
 }
 
-export function RequestsView({ records, actorId, onChanged }) {
+export function RequestsView({ records, actorId, onChanged, onExecute }) {
   const [creating, setCreating] = useState(false);
   const [selectedId, setSelectedId] = useState(null);
   const selected = records.find((item) => item.id === selectedId);
@@ -266,17 +287,17 @@ export function RequestsView({ records, actorId, onChanged }) {
     {records.map((record) => <Button key={record.id} onClick={() => setSelectedId(record.id)}>
       {record.title} · {statusLabel(record.status)} · {record.initiatorAccountId === actorId ? 'created by you' : 'received'}
     </Button>)}
-    {selected && <RequestDetails key={`${selected.id}-${selected.changeNumber}`} record={selected} actorId={actorId} onChanged={onChanged} />}
+    {selected && <RequestDetails key={`${selected.id}-${selected.changeNumber}`} record={selected} actorId={actorId} onChanged={onChanged} onExecute={onExecute} />}
   </Stack>;
 }
 
-export function ApprovalsView({ records, actorId, onChanged }) {
+export function ApprovalsView({ records, actorId, onChanged, onExecute }) {
   const incoming = records.filter((record) => record.contributors.some((item) => item.accountId === actorId) &&
     ['awaiting_contributions', 'awaiting_approvals', 'authorized'].includes(record.status));
   return <Stack space="space.250">
     <Heading size="medium">Approvals and invitations</Heading>
     {incoming.length === 0 && <Text>No contribution or approval actions are assigned to you.</Text>}
-    {incoming.map((record) => <RequestDetails key={`${record.id}-${record.changeNumber}`} record={record} actorId={actorId} onChanged={onChanged} />)}
+    {incoming.map((record) => <RequestDetails key={`${record.id}-${record.changeNumber}`} record={record} actorId={actorId} onChanged={onChanged} onExecute={onExecute} />)}
   </Stack>;
 }
 

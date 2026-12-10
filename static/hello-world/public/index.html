@@ -5,6 +5,13 @@
   <main>
     <h2>Datasets</h2>
     <p>CSV contents stay in this browser session. Only metadata is registered with Private Match.</p>
+    <section class="card">
+      <h3>Local encrypted vault</h3>
+      <p>Unlock with a passphrase to keep exact snapshots encrypted in this browser. Existing versions can be restored once below. Keep the original CSV and recovery JSON as backups.</p>
+      <label>Vault passphrase <input id="vault-passphrase" type="password" minlength="12" autocomplete="off"></label>
+      <button id="vault-unlock" type="button">Unlock local vault</button>
+      <div id="vault-status" role="status" aria-live="polite"></div>
+    </section>
     <div id="message" role="status" hidden></div>
     <button id="register" type="button">Register dataset</button>
     <div id="dataset-list"></div>
@@ -49,6 +56,14 @@
         <div class="actions"><button id="save" type="submit" disabled>Register dataset metadata</button><button id="cancel" type="button">Cancel</button></div>
       </form>
     </section>
+    <section id="execution-panel" class="card">
+      <h2>Private computation</h2>
+      <p>Each owner runs their own step in their browser. Forge forwards only bounded PSI messages and the approved result.</p>
+      <button id="execution-refresh" type="button">Refresh sessions</button>
+      <div id="execution-list"></div>
+      <div id="execution-status" role="status" aria-live="polite"></div>
+    </section>
   </main>
+  <script src="%PUBLIC_URL%/psi_wasm_web.js"></script>
 </body>
 </html>

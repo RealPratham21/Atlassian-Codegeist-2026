@@ -10,5 +10,7 @@ button { background: #0c66e4; color: white; border: 0; border-radius: 3px; paddi
 button:disabled { opacity: .5; cursor: default; } .danger { background: #ae2e24; }
 .actions { margin-top: 14px; } #message, #verify-result { padding: 10px; background: #dffcf0; border-radius: 4px; margin: 8px 0; }
 #message.error, #verify-result.error { background: #ffebe6; } .error-text { color: #ae2e24; }
+#vault-status:not(:empty), #execution-status:not(:empty) { padding: 10px; background: #dffcf0; border-radius: 4px; margin: 8px 0; }
+#execution-status.error { background: #ffebe6; }
 [hidden] { display: none !important; }
-@media (prefers-color-scheme: dark) { body { color: #dee4ee; } .card { border-color: #626f86; } #message, #verify-result { color: #172b4d; } }
+@media (prefers-color-scheme: dark) { body { color: #dee4ee; } .card { border-color: #626f86; } #message, #verify-result, #vault-status, #execution-status { color: #172b4d; } }

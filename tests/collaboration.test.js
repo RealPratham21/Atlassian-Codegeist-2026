@@ -89,7 +89,7 @@ test('generic request remains private until invitation and requires two independ
     expectedChangeNumber: request.changeNumber, expectedRevision: request.revision,
     expectedDigest: request.scopeDigest });
   assert.equal(request.status, 'authorized');
-  assert.equal(request.readyForComputation, true);
+  assert.equal(request.readyForComputation, false); // Phase 6 requires disclosed protocol roles and fresh approvals.
   assert.equal(request.contributors[0].approval.scopeDigest, request.contributors[1].approval.scopeDigest);
   assert.equal(request.contributors[0].approval.revision, request.contributors[1].approval.revision);
   datasets.get('d2').status = 'archived';
