@@ -1,0 +1,310 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { validateSupplierContribution } from '../recommendations/supplier-request.js';
+
+const STATES = ['draft', 'awaiting_contributions', 'awaiting_approvals', 'authorized', 'rejected', 'cancelled'];
+const OUTPUTS = ['indicator', 'count'];
+const NORMALIZATIONS = ['identifier-v1', 'exact-v1'];
+const MAX_ACTIVITY = 100;
+
+function text(value, max = 500, required = false) {
+  if (typeof value !== 'string' || value.length > max || (required && !value.trim())) throw new Error('Enter valid request details.');
+  return value.trim();
+}
+function ids(value, max = 5) {
+  if (!Array.isArray(value) || value.length > max || value.some((id) => typeof id !== 'string' || !id || id.length > 150)) {
+    throw new Error('Select valid participants.');
+  }
+  return [...new Set(value)];
+}
+function recipients(record) {
+  return [...new Set([record.initiatorAccountId, ...record.contributors.map((item) => item.accountId),
+    ...record.reviewerAccountIds, ...record.recipientAccountIds])];
+}
+function visibleAccounts(record) {
+  // A draft is private to its initiator. Explicit invitation is the point
+  // where selected people can read the initiator-approved shared summary.
+  return record.status === 'draft' ? [record.initiatorAccountId] : recipients(record);
+}
+function event(record, actor, type, at) {
+  return [...record.activity, { actorAccountId: actor, type, at, revision: record.revision }].slice(-MAX_ACTIVITY);
+}
+function cleanFilter(value, availableFields) {
+  if (!value) return null;
+  if (value.operator !== 'equals' || !availableFields.includes(value.field)) throw new Error('Select a valid record filter.');
+  return { field: value.field, operator: 'equals', value: text(value.value, 80, true) };
+}
+function scope(record) {
+  // The digest binds both decisions to the same explicit, reviewable scope.
+  // It is an integrity label for approvals, never a cryptographic PSI input.
+  return { revision: record.revision, purpose: record.purpose, operation: record.operation,
+    summary: record.summary, contributors: record.contributors.map((item) => ({
+      accountId: item.accountId, requirement: item.requirement, contribution: item.contribution,
+    })), reviewerAccountIds: record.reviewerAccountIds, recipientAccountIds: record.recipientAccountIds,
+    disclosure: record.disclosure, policies: record.policies };
+}
+function scopeDigest(record) {
+  return createHash('sha256').update(JSON.stringify(scope(record))).digest('hex');
+}
+function requireAccess(record, actor) {
+  if (!record || !visibleAccounts(record).includes(actor)) throw new Error('Resource unavailable.');
+}
+function requireInitiator(record, actor) {
+  requireAccess(record, actor);
+  if (record.initiatorAccountId !== actor) throw new Error('Only the initiator can change this request.');
+}
+function requireOpen(record) {
+  if (['rejected', 'cancelled'].includes(record.status)) throw new Error('This request is closed.');
+}
+function requireFresh(record, expectedChangeNumber) {
+  if (!Number.isSafeInteger(expectedChangeNumber) || record.changeNumber !== expectedChangeNumber) {
+    throw new Error('Request changed. Refresh and review the latest revision.');
+  }
+}
+function publicRecord(record, actor) {
+  const copy = structuredClone(record);
+  copy.scopeDigest = scopeDigest(record);
+  copy.readyForComputation = false;
+  // Only the initiator sees the Jira origin. Other participants receive an
+  // approved collaboration summary, never the issue title or description.
+  if (actor !== record.initiatorAccountId) copy.originIssueKey = null;
+  return copy;
+}
+
+export function createCollaborationService({ store, datasets, jira, graph, createId = randomUUID,
+  now = () => new Date().toISOString() }) {
+  async function present(record, actor) {
+    const copy = publicRecord(record, actor);
+    if (record.status !== 'authorized') return copy;
+    try {
+      // Registration can be archived after approval. Recheck the exact
+      // versions whenever a client reads an authorized request.
+      for (const item of record.contributors) {
+        const { version } = await datasets.inspectVersion({ accountId: item.accountId,
+          id: item.contribution.datasetId, version: item.contribution.version });
+        if (version.commitment !== item.contribution.commitment) return copy;
+      }
+      copy.readyForComputation = true;
+    } catch { /* A missing or archived snapshot makes readiness false. */ }
+    return copy;
+  }
+  async function resolveUsers(accountIds) {
+    const unique = [...new Set(accountIds)];
+    if (unique.length > 12) throw new Error('Too many request participants.');
+    return Promise.all(unique.map((accountId) => jira.getUser(accountId)));
+  }
+  async function persist(previous, updated) {
+    await store.update(previous, updated, visibleAccounts(previous), visibleAccounts(updated));
+    return updated;
+  }
+  async function load(id, actor) {
+    const record = await store.get(id);
+    requireAccess(record, actor);
+    return record;
+  }
+  function bump(previous, actor, kind, changes, material = false) {
+    const record = { ...previous, ...changes, changeNumber: previous.changeNumber + 1,
+      revision: previous.revision + (material ? 1 : 0), updatedAt: now() };
+    if (material) {
+      record.contributors = record.contributors.map((item) => ({ ...item, approval: null }));
+      if (previous.status !== 'draft') record.status = record.contributors.every((item) => item.contribution)
+        ? 'awaiting_approvals' : 'awaiting_contributions';
+    }
+    record.activity = event(record, actor, kind, record.updatedAt);
+    return record;
+  }
+  return {
+    async create({ accountId, input, originIssueKey = null, template = null }) {
+      if (!input || typeof input !== 'object') throw new Error('Enter request details.');
+      const owners = ids(input.ownerAccountIds, 2);
+      if (owners.length !== 2) throw new Error('Select two different data owners.');
+      const reviewers = ids(input.reviewerAccountIds || []);
+      const resultRecipients = ids(input.recipientAccountIds || []);
+      const operation = input.operation;
+      if (!['overlap', 'cardinality'].includes(operation)) throw new Error('Select a verification operation.');
+      const permittedOutput = input.permittedOutput || (operation === 'overlap' ? 'indicator' : 'count');
+      if (!OUTPUTS.includes(permittedOutput) || (operation === 'overlap') !== (permittedOutput === 'indicator')) {
+        throw new Error('The permitted output must match the operation.');
+      }
+      if (template?.templateId === 'supplier-employee-conflict-v1' && operation !== 'overlap') {
+        throw new Error('Supplier screening permits an overlap indicator only.');
+      }
+      if (!resultRecipients.length) throw new Error('Select at least one authorized result recipient.');
+      const profiles = await resolveUsers([...owners, ...reviewers, ...resultRecipients]);
+      const defaults = template || {};
+      const requirements = owners.map((_, index) => ({
+        concept: text(input.requirements?.[index]?.concept || defaults.requirements?.[index]?.concept || '', 120, true),
+        ...(defaults.requirements?.[index]?.expectedType ? { expectedType: defaults.requirements[index].expectedType,
+          requiredFilter: defaults.requirements[index].requiredFilter } : {}),
+      }));
+      const timestamp = now();
+      const record = { id: createId(), changeNumber: 1, revision: 1,
+        title: text(input.title || defaults.title || '', 120, true),
+        purpose: text(input.purpose || defaults.purpose || '', 1000, true),
+        summary: text(input.summary || defaults.summary || '', 500, true),
+        initiatorAccountId: accountId, originIssueKey,
+        participantProfiles: Object.fromEntries(profiles.map((user) => [user.accountId, user.displayName])),
+        templateId: defaults.templateId || null, operation,
+        contributors: owners.map((owner, index) => ({ accountId: owner, requirement: requirements[index],
+          contribution: null, approval: null })),
+        reviewerAccountIds: reviewers.filter((id) => !owners.includes(id)),
+        recipientAccountIds: resultRecipients,
+        policies: (defaults.policies || []).map((policy) => ({ title: text(policy.title, 150, true),
+          url: text(policy.url, 500, true), version: policy.version })),
+        disclosure: { permittedOutput, restrictions: [
+          ...(defaults.disclosure?.restrictions || []),
+          ...((input.restrictions || []).filter((item) => typeof item === 'string').slice(0, 5).map((item) => text(item, 200, true))),
+        ] },
+        status: 'draft', createdAt: timestamp, updatedAt: timestamp,
+        activity: [{ actorAccountId: accountId, type: 'created', at: timestamp, revision: 1 }] };
+      await store.create(record, visibleAccounts(record));
+      return present(record, accountId);
+    },
+    async list({ accountId, issueKey = null }) {
+      const records = await Promise.all((await store.idsFor(accountId)).map((id) => store.get(id)));
+      return Promise.all(records.filter((record) => record && visibleAccounts(record).includes(accountId) &&
+        (!issueKey || record.originIssueKey === issueKey))
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).map((record) => present(record, accountId)));
+    },
+    async read({ accountId, id }) { return present(await load(id, accountId), accountId); },
+    async invite({ accountId, id, expectedChangeNumber }) {
+      const previous = await load(id, accountId); requireInitiator(previous, accountId); requireFresh(previous, expectedChangeNumber);
+      if (previous.status !== 'draft') throw new Error('Only drafts can be invited.');
+      const updated = bump(previous, accountId, 'invited', { status: 'awaiting_contributions' });
+      await persist(previous, updated); return present(updated, accountId);
+    },
+    async revise({ accountId, id, expectedChangeNumber, input }) {
+      const previous = await load(id, accountId); requireInitiator(previous, accountId); requireOpen(previous);
+      requireFresh(previous, expectedChangeNumber);
+      const reviewers = ids(input.reviewerAccountIds || previous.reviewerAccountIds);
+      const resultRecipients = ids(input.recipientAccountIds || previous.recipientAccountIds);
+      const ownerIds = previous.status === 'draft' && input.ownerAccountIds
+        ? ids(input.ownerAccountIds, 2) : previous.contributors.map((item) => item.accountId);
+      if (ownerIds.length !== 2 || !resultRecipients.length) throw new Error('Two owners and a recipient are required.');
+      const profiles = await resolveUsers([...ownerIds, ...reviewers, ...resultRecipients]);
+      const operation = input.operation || previous.operation;
+      const permittedOutput = input.permittedOutput || previous.disclosure.permittedOutput;
+      if (!['overlap', 'cardinality'].includes(operation) || (operation === 'overlap') !== (permittedOutput === 'indicator')) {
+        throw new Error('The output must match the operation.');
+      }
+      if (previous.templateId === 'supplier-employee-conflict-v1' && operation !== 'overlap') {
+        throw new Error('Supplier screening permits an overlap indicator only.');
+      }
+      const changed = { participantProfiles: { ...previous.participantProfiles,
+        ...Object.fromEntries(profiles.map((user) => [user.accountId, user.displayName])) },
+        title: text(input.title || previous.title, 120, true),
+        purpose: text(input.purpose || previous.purpose, 1000, true),
+        summary: text(input.summary || previous.summary, 500, true), operation,
+        reviewerAccountIds: reviewers.filter((id) => !ownerIds.includes(id)),
+        recipientAccountIds: resultRecipients,
+        disclosure: { permittedOutput, restrictions: [
+          ...(previous.templateId === 'supplier-employee-conflict-v1' ? ['No raw banking identifiers or full records'] : []),
+          ...(Array.isArray(input.restrictions)
+            ? input.restrictions.slice(0, 5).map((item) => text(item, 200, true)) : previous.disclosure.restrictions),
+        ].filter((item, index, all) => all.indexOf(item) === index) },
+        contributors: previous.contributors.map((item, index) => ({ ...item,
+          accountId: ownerIds[index], contribution: ownerIds[index] === item.accountId ? item.contribution : null,
+          requirement: {
+          ...item.requirement,
+          concept: text(input.requirements?.[index]?.concept || item.requirement.concept, 120, true),
+        } })) };
+      const updated = bump(previous, accountId, 'revised', changed, true);
+      await persist(previous, updated); return present(updated, accountId);
+    },
+    async contribute({ accountId, id, expectedChangeNumber, selection }) {
+      const previous = await load(id, accountId); requireOpen(previous); requireFresh(previous, expectedChangeNumber);
+      if (!['awaiting_contributions', 'awaiting_approvals', 'authorized'].includes(previous.status)) {
+        throw new Error('The request has not been invited.');
+      }
+      const position = previous.contributors.findIndex((item) => item.accountId === accountId);
+      if (position < 0) throw new Error('Only a selected data owner can contribute.');
+      if (!selection || !Number.isSafeInteger(selection.version)) throw new Error('Select a dataset version.');
+      const { dataset, version } = await datasets.inspectVersion({ accountId, id: selection.datasetId, version: selection.version });
+      const comparisonField = text(selection.comparisonField, 50, true);
+      if (!version.availableFields.includes(comparisonField) || !version.comparisonFields.includes(comparisonField)) {
+        throw new Error('Select the registered comparison field.');
+      }
+      const normalization = selection.normalization || version.normalization || 'identifier-v1';
+      if (!NORMALIZATIONS.includes(normalization) || normalization !== (version.normalization || 'identifier-v1')) {
+        throw new Error('Use the dataset version’s registered normalization.');
+      }
+      const recordFilter = cleanFilter(selection.recordFilter, version.availableFields);
+      validateSupplierContribution(previous, position, version, comparisonField, recordFilter);
+      const contribution = { datasetId: dataset.id,
+        datasetType: dataset.type, version: version.version, commitment: version.commitment,
+        comparisonField, normalization, snapshotFilter: version.recordFilter || null,
+        recordFilter, selectedCount: version.selectedCount };
+      const contributors = previous.contributors.map((item, index) => index === position
+        ? { ...item, contribution, approval: null } : item);
+      const updated = bump(previous, accountId, 'contributed', { contributors }, true);
+      if (updated.status !== 'draft') updated.status = contributors.every((item) => item.contribution)
+        ? 'awaiting_approvals' : 'awaiting_contributions';
+      await persist(previous, updated); return present(updated, accountId);
+    },
+    async approve({ accountId, id, expectedChangeNumber, expectedRevision, expectedDigest }) {
+      const previous = await load(id, accountId); requireFresh(previous, expectedChangeNumber);
+      if (previous.status !== 'awaiting_approvals' || !previous.contributors.every((item) => item.contribution)) {
+        throw new Error('Both contributions must be finalized before approval.');
+      }
+      const position = previous.contributors.findIndex((item) => item.accountId === accountId);
+      if (position < 0) throw new Error('Only a data owner can approve.');
+      if (previous.contributors[position].approval) throw new Error('You already approved this revision.');
+      const digest = scopeDigest(previous);
+      if (expectedRevision !== previous.revision || expectedDigest !== digest) {
+        throw new Error('The scope changed. Refresh and review it before approving.');
+      }
+      if (previous.contributors[0].contribution.normalization !== previous.contributors[1].contribution.normalization) {
+        throw new Error('The contributions use incompatible normalization.');
+      }
+      // An archived version must not become authorized simply because it was
+      // active when selected. Each owner can inspect only their own record.
+      for (const item of previous.contributors) {
+        await datasets.inspectVersion({ accountId: item.accountId, id: item.contribution.datasetId,
+          version: item.contribution.version });
+      }
+      const contributors = previous.contributors.map((item, index) => index === position ? {
+        ...item, approval: { accountId, revision: previous.revision, scopeDigest: digest, at: now() },
+      } : item);
+      const authorized = contributors.every((item) => item.approval?.revision === previous.revision &&
+        item.approval.scopeDigest === digest);
+      const updated = bump(previous, accountId, authorized ? 'authorized' : 'approved',
+        { contributors, status: authorized ? 'authorized' : 'awaiting_approvals' });
+      await persist(previous, updated); return present(updated, accountId);
+    },
+    async reject({ accountId, id, expectedChangeNumber }) {
+      const previous = await load(id, accountId); requireOpen(previous); requireFresh(previous, expectedChangeNumber);
+      if (!['awaiting_contributions', 'awaiting_approvals'].includes(previous.status) ||
+          !previous.contributors.some((item) => item.accountId === accountId)) {
+        throw new Error('Only an invited data owner can decline.');
+      }
+      const updated = bump(previous, accountId, 'rejected', { status: 'rejected' });
+      await persist(previous, updated); return present(updated, accountId);
+    },
+    async cancel({ accountId, id, expectedChangeNumber }) {
+      const previous = await load(id, accountId); requireInitiator(previous, accountId); requireOpen(previous);
+      requireFresh(previous, expectedChangeNumber);
+      const updated = bump(previous, accountId, 'cancelled', { status: 'cancelled' });
+      await persist(previous, updated); return present(updated, accountId);
+    },
+    async suggestions({ accountId, query }) {
+      const users = await jira.searchUsers(query);
+      let teams = [];
+      let graphUsers = [];
+      try {
+        const result = await graph.userTeams(accountId);
+        teams = (result.relationship?.edges || []).map((edge) => edge.node)
+          .filter(Boolean).map((item) => ({ id: item.id, displayName: item.displayName }));
+      } catch { /* Jira user search remains available if Graph is unavailable. */ }
+      try {
+        const result = await graph.teamMembers(accountId);
+        const accountIds = (result.relationship?.edges || []).map((edge) =>
+          /^ari:cloud:identity::user\/(.+)$/.exec(edge.node?.id || '')?.[1]).filter(Boolean).slice(0, 10);
+        graphUsers = (await Promise.all(accountIds.map(async (id) => {
+          try { return await jira.getUser(id); } catch { return null; }
+        }))).filter(Boolean);
+      } catch { /* Graph suggestions are optional. */ }
+      return { users, teams, graphUsers };
+    },
+    scopeDigest,
+    states: STATES,
+  };
+}

@@ -4,8 +4,9 @@ import ForgeReconciler, {
 } from '@forge/react';
 import { useBackend } from './api.js';
 import { ErrorView, FutureSection, LoadingView } from './components.jsx';
+import { ApprovalsView, RequestOverview, RequestsView } from './collaboration.jsx';
 
-function Overview({ context }) {
+function Overview({ context, requests }) {
   const { user, teams } = context;
   return <Stack space="space.300">
     <Heading size="medium">Overview</Heading>
@@ -19,17 +20,19 @@ function Overview({ context }) {
       <Inline key={team.id} space="space.100"><Text>{team.displayName || team.id}</Text></Inline>
     )}
     {teams.hasMore && <Text>Additional memberships may be available.</Text>}
-    <FutureSection title="No verification activity yet" description="Requests, approvals, and findings will appear here after their workflows are implemented." />
+    <RequestOverview records={requests} actorId={user.accountId} />
   </Stack>;
 }
 
 function Workspace() {
   const { data, error, loading, reload } = useBackend('workspaceContext');
+  const requests = useBackend('collaborationList');
   return <Stack space="space.400">
     <Heading size="large">Private Match</Heading>
     <Text>Confidential verification workspace</Text>
     {loading && <LoadingView />}
     {!loading && error && <ErrorView message={error} onRetry={reload} />}
+    {!requests.loading && requests.error && <ErrorView message={requests.error} onRetry={requests.reload} />}
     {!loading && data && <Tabs id="private-match-workspace">
       <TabList>
         <Tab>Overview</Tab>
@@ -39,12 +42,12 @@ function Workspace() {
         <Tab>Findings</Tab>
         <Tab>Audit Log</Tab>
       </TabList>
-      <TabPanel><Overview context={data} /></TabPanel>
-      <TabPanel><FutureSection title="No verification requests" description="A request will identify its purpose, participants, scope, and permitted outputs when this workflow is introduced." /></TabPanel>
+      <TabPanel><Overview context={data} requests={requests.data || []} /></TabPanel>
+      <TabPanel><RequestsView records={requests.data || []} actorId={data.user.accountId} onChanged={requests.reload} /></TabPanel>
       <TabPanel><Frame resource="dataset-manager" /></TabPanel>
-      <TabPanel><FutureSection title="No approvals to review" description="Independent data-owner approval decisions will appear here when requests are enabled." /></TabPanel>
+      <TabPanel><ApprovalsView records={requests.data || []} actorId={data.user.accountId} onChanged={requests.reload} /></TabPanel>
       <TabPanel><FutureSection title="No findings available" description="Only findings authorized for your account will appear here after verification is implemented." /></TabPanel>
-      <TabPanel><FutureSection title="No audit entries" description="Request, approval, execution, and disclosure events will be recorded in a later phase." /></TabPanel>
+      <TabPanel><FutureSection title="Request activity is shown in each request" description="Execution and disclosure audit entries will appear after those workflows are implemented." /></TabPanel>
     </Tabs>}
   </Stack>;
 }

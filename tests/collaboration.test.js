@@ -1,0 +1,199 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createCollaborationService } from '../src/services/collaboration.js';
+import { createCollaborationResolvers } from '../src/backend/collaboration.js';
+import { supplierRequestDefaults } from '../src/recommendations/supplier-request.js';
+import { commitmentFor, genericSchema, newSecret, parseTable, prepareDataset, toHex, verifySnapshot } from '../static/hello-world/src/dataset-utils.mjs';
+
+function fixture() {
+  const records = new Map();
+  const datasets = new Map();
+  let sequence = 0;
+  const store = {
+    async get(id) { return structuredClone(records.get(id) || null); },
+    async create(record) { records.set(record.id, structuredClone(record)); },
+    async update(previous, updated) {
+      if (records.get(previous.id)?.changeNumber !== previous.changeNumber) throw new Error('Request changed.');
+      records.set(updated.id, structuredClone(updated));
+    },
+    async idsFor(accountId) {
+      return [...records.values()].filter((record) => record.initiatorAccountId === accountId ||
+        (record.status !== 'draft' && [
+          ...record.contributors.map((item) => item.accountId), ...record.reviewerAccountIds,
+          ...record.recipientAccountIds,
+        ].includes(accountId))).map((record) => record.id);
+    },
+  };
+  const service = createCollaborationService({ store,
+    datasets: { async inspectVersion({ accountId, id, version }) {
+      const dataset = datasets.get(id);
+      if (!dataset || dataset.ownerAccountId !== accountId) throw new Error('Resource unavailable.');
+      if (dataset.status !== 'active') throw new Error('Archived datasets cannot be contributed.');
+      const selected = dataset.versions.find((item) => item.version === version);
+      if (!selected) throw new Error('Select a registered dataset version.');
+      return { dataset, version: selected };
+    } },
+    jira: { async getUser(accountId) { return { accountId, displayName: accountId }; }, async searchUsers() { return []; } },
+    graph: { async userTeams() { throw new Error('Unavailable'); }, async teamMembers() { throw new Error('Unavailable'); } },
+    createId: () => `11111111-1111-4111-8111-${String(++sequence).padStart(12, '0')}`,
+    now: () => '2026-12-10T00:00:00.000Z' });
+  function addDataset(id, ownerAccountId, options = {}) {
+    datasets.set(id, { id, name: id, ownerAccountId, status: 'active', type: options.type || 'generic_csv',
+      versions: [{ version: 1, type: options.type || 'generic_csv', availableFields: options.fields || ['code', 'status'],
+        comparisonFields: options.comparisonFields || ['code'], normalization: options.normalization || 'exact-v1',
+        referenceField: options.referenceField || null, recordFilter: null,
+        selectedCount: 2, commitment: options.commitment || 'a'.repeat(64) }] });
+  }
+  return { service, datasets, addDataset };
+}
+
+const input = { title: 'Compare identifiers', purpose: 'Check overlap for a documented audit', summary: 'Compare the selected registers.',
+  operation: 'overlap', ownerAccountIds: ['daniel', 'emma'], reviewerAccountIds: ['sarah'],
+  recipientAccountIds: ['sarah'], requirements: [{ concept: 'Supplier code' }, { concept: 'Employee code' }] };
+
+test('generic request remains private until invitation and requires two independent same-revision approvals', async () => {
+  const { service, addDataset, datasets } = fixture();
+  addDataset('d1', 'daniel'); addDataset('d2', 'emma', { commitment: 'b'.repeat(64) });
+  let request = await service.create({ accountId: 'coordinator', input });
+  assert.equal(request.status, 'draft');
+  assert.deepEqual(await service.list({ accountId: 'sarah' }), []);
+  await assert.rejects(service.read({ accountId: 'sarah', id: request.id }), /unavailable/);
+  await assert.rejects(service.read({ accountId: 'outsider', id: request.id }), /unavailable/);
+  request = await service.invite({ accountId: 'coordinator', id: request.id, expectedChangeNumber: request.changeNumber });
+  assert.equal((await service.list({ accountId: 'sarah' })).length, 1);
+  await assert.rejects(service.contribute({ accountId: 'sarah', id: request.id,
+    expectedChangeNumber: request.changeNumber, selection: {} }), /data owner|version/);
+  request = await service.contribute({ accountId: 'daniel', id: request.id,
+    expectedChangeNumber: request.changeNumber, selection: { datasetId: 'd1', version: 1,
+      comparisonField: 'code', normalization: 'exact-v1' } });
+  assert.equal(request.status, 'awaiting_contributions');
+  await assert.rejects(service.approve({ accountId: 'daniel', id: request.id,
+    expectedChangeNumber: request.changeNumber, expectedRevision: request.revision,
+    expectedDigest: request.scopeDigest }), /Both contributions/);
+  request = await service.contribute({ accountId: 'emma', id: request.id,
+    expectedChangeNumber: request.changeNumber, selection: { datasetId: 'd2', version: 1,
+      comparisonField: 'code', normalization: 'exact-v1' } });
+  assert.equal(request.status, 'awaiting_approvals');
+  const stale = request;
+  request = await service.approve({ accountId: 'daniel', id: request.id,
+    expectedChangeNumber: request.changeNumber, expectedRevision: request.revision,
+    expectedDigest: request.scopeDigest });
+  assert.equal(request.status, 'awaiting_approvals');
+  await assert.rejects(service.approve({ accountId: 'emma', id: stale.id,
+    expectedChangeNumber: stale.changeNumber, expectedRevision: stale.revision,
+    expectedDigest: stale.scopeDigest }), /changed/);
+  await assert.rejects(service.approve({ accountId: 'daniel', id: request.id,
+    expectedChangeNumber: request.changeNumber, expectedRevision: request.revision,
+    expectedDigest: request.scopeDigest }), /already approved/);
+  request = await service.approve({ accountId: 'emma', id: request.id,
+    expectedChangeNumber: request.changeNumber, expectedRevision: request.revision,
+    expectedDigest: request.scopeDigest });
+  assert.equal(request.status, 'authorized');
+  assert.equal(request.readyForComputation, true);
+  assert.equal(request.contributors[0].approval.scopeDigest, request.contributors[1].approval.scopeDigest);
+  assert.equal(request.contributors[0].approval.revision, request.contributors[1].approval.revision);
+  datasets.get('d2').status = 'archived';
+  assert.equal((await service.read({ accountId: 'sarah', id: request.id })).readyForComputation, false);
+  request = await service.revise({ accountId: 'coordinator', id: request.id,
+    expectedChangeNumber: request.changeNumber, input: { purpose: 'Revised documented audit purpose' } });
+  assert.equal(request.status, 'awaiting_approvals');
+  assert.equal(request.contributors.every((item) => item.approval === null), true);
+  await assert.rejects(service.read({ accountId: 'outsider', id: request.id }), /unavailable/);
+  assert.equal(request.originIssueKey, null);
+});
+
+test('dataset ownership, archive state, normalization, and supplier filter are enforced', async () => {
+  const { service, datasets, addDataset } = fixture();
+  addDataset('supplier', 'daniel', { type: 'supplier_banking', fields: ['supplier_reference', 'proposed_bank_id', 'status'],
+    comparisonFields: ['proposed_bank_id'], normalization: 'identifier-v1' });
+  addDataset('payroll', 'emma', { type: 'employee_payroll', fields: ['bank_id', 'status'],
+    comparisonFields: ['bank_id'], normalization: 'identifier-v1' });
+  const template = supplierRequestDefaults({ templateId: 'supplier-employee-conflict-v1',
+    subject: { reference: 'VND-042' }, verificationType: 'Supplier screening', purpose: 'Check the proposed bank change',
+    policies: [{ title: 'Policy', source: { url: 'https://example.test/policy', version: 1 } }] });
+  let request = await service.create({ accountId: 'daniel', input: { ...input, operation: 'overlap' }, template, originIssueKey: 'FIN-1' });
+  request = await service.invite({ accountId: 'daniel', id: request.id, expectedChangeNumber: request.changeNumber });
+  await assert.rejects(service.contribute({ accountId: 'emma', id: request.id,
+    expectedChangeNumber: request.changeNumber, selection: { datasetId: 'supplier', version: 1,
+      comparisonField: 'proposed_bank_id', normalization: 'identifier-v1' } }), /unavailable/);
+  await assert.rejects(service.contribute({ accountId: 'daniel', id: request.id,
+    expectedChangeNumber: request.changeNumber, selection: { datasetId: 'supplier', version: 1,
+      comparisonField: 'proposed_bank_id', normalization: 'identifier-v1' } }), /required supplier/);
+  request = await service.contribute({ accountId: 'daniel', id: request.id,
+    expectedChangeNumber: request.changeNumber, selection: { datasetId: 'supplier', version: 1,
+      comparisonField: 'proposed_bank_id', normalization: 'identifier-v1',
+      recordFilter: { field: 'supplier_reference', operator: 'equals', value: 'VND-042' } } });
+  request = await service.contribute({ accountId: 'emma', id: request.id,
+    expectedChangeNumber: request.changeNumber, selection: { datasetId: 'payroll', version: 1,
+      comparisonField: 'bank_id', normalization: 'identifier-v1',
+      recordFilter: { field: 'status', operator: 'equals', value: 'active' } } });
+  datasets.get('payroll').status = 'archived';
+  await assert.rejects(service.approve({ accountId: 'daniel', id: request.id,
+    expectedChangeNumber: request.changeNumber, expectedRevision: request.revision,
+    expectedDigest: request.scopeDigest }), /Archived/);
+  const invited = await service.read({ accountId: 'sarah', id: request.id });
+  assert.equal(invited.originIssueKey, null);
+  assert.equal(invited.contributors[0].contribution.datasetId, 'supplier');
+});
+
+test('generic CSV V2 recovery works while legacy V1 remains covered by existing tests', async () => {
+  const csv = 'reference,identifier,status\nA-1, 00 123 ,active\nA-2,00456,inactive\n';
+  const bytes = new TextEncoder().encode(csv);
+  const table = parseTable(csv);
+  const schema = genericSchema(table.headers);
+  const prepared = prepareDataset(table, 'generic_csv', schema, { comparisonFields: ['identifier'],
+    referenceField: 'reference', normalization: 'identifier-v1',
+    recordFilter: { field: 'status', operator: 'equals', value: 'active' } });
+  assert.equal(prepared.selectedCount, 1);
+  assert.equal(prepared.selected[0].bank, '00123');
+  const secret = newSecret();
+  const commitment = await commitmentFor(bytes, 'generic_csv', schema, secret, prepared);
+  const version = { type: 'generic_csv', schema, ...prepared, commitment };
+  const recovery = { format: 'PrivateMatchRecoveryV2', type: 'generic_csv', schema,
+    commitment, secret: toHex(secret), comparisonFields: prepared.comparisonFields,
+    referenceField: prepared.referenceField, normalization: prepared.normalization,
+    recordFilter: prepared.recordFilter };
+  assert.equal(await verifySnapshot(bytes, version, recovery), true);
+  assert.equal(await verifySnapshot(bytes, version, { ...recovery, normalization: 'exact-v1' }), false);
+});
+
+test('supplier template also accepts generic CSV mappings with the required reference and active filters', async () => {
+  const { service, addDataset } = fixture();
+  addDataset('supplier-generic', 'daniel', { fields: ['supplier_code', 'bank_code'],
+    comparisonFields: ['bank_code'], referenceField: 'supplier_code', normalization: 'identifier-v1' });
+  addDataset('payroll-generic', 'emma', { fields: ['bank_code', 'employment_state'],
+    comparisonFields: ['bank_code'], normalization: 'identifier-v1' });
+  const template = supplierRequestDefaults({ templateId: 'supplier-employee-conflict-v1',
+    subject: { reference: 'VND-042' }, verificationType: 'Supplier screening', purpose: 'Check a proposed change',
+    policies: [] });
+  let request = await service.create({ accountId: 'daniel', input, template });
+  request = await service.invite({ accountId: 'daniel', id: request.id, expectedChangeNumber: request.changeNumber });
+  await assert.rejects(service.contribute({ accountId: 'daniel', id: request.id,
+    expectedChangeNumber: request.changeNumber, selection: { datasetId: 'supplier-generic', version: 1,
+      comparisonField: 'bank_code', normalization: 'identifier-v1',
+      recordFilter: { field: 'bank_code', operator: 'equals', value: 'VND-042' } } }), /reference field/);
+  request = await service.contribute({ accountId: 'daniel', id: request.id,
+    expectedChangeNumber: request.changeNumber, selection: { datasetId: 'supplier-generic', version: 1,
+      comparisonField: 'bank_code', normalization: 'identifier-v1',
+      recordFilter: { field: 'supplier_code', operator: 'equals', value: 'VND-042' } } });
+  request = await service.contribute({ accountId: 'emma', id: request.id,
+    expectedChangeNumber: request.changeNumber, selection: { datasetId: 'payroll-generic', version: 1,
+      comparisonField: 'bank_code', normalization: 'identifier-v1',
+      recordFilter: { field: 'employment_state', operator: 'equals', value: 'active' } } });
+  assert.equal(request.status, 'awaiting_approvals');
+});
+
+test('Jira request creation trusts Forge issue and actor context, not browser fields', async () => {
+  let received;
+  const resolvers = createCollaborationResolvers({ collaboration: {
+    async create(input) { received = input; return { id: 'created' }; },
+  }, contextService: {}, datasets: {} });
+  await resolvers.collaborationCreateFromIssue({
+    context: { accountId: 'daniel', extension: { issue: { key: 'FIN-1' } } },
+    payload: { accountId: 'attacker', issueKey: 'PAY-1', useRecommendation: false,
+      input: { title: 'Manual' } },
+  });
+  assert.equal(received.accountId, 'daniel');
+  assert.equal(received.originIssueKey, 'FIN-1');
+  assert.equal(received.input.title, 'Manual');
+});

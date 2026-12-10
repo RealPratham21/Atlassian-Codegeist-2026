@@ -61,6 +61,16 @@ permissions:
     - read:graph:goal:atlassian
     - storage:app
 app:
+  storage:
+    entities:
+      - name: collaboration-request
+        attributes:
+          changeNumber:
+            type: integer
+          record:
+            type: any
+        indexes:
+          - changeNumber
   compatibility:
     jira:
       required: true

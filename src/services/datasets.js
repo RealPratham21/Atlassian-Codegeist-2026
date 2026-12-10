@@ -12,6 +12,7 @@ const RULE = {
   supplier_banking: 'pending_change_with_proposed_bank_id',
   employee_payroll: 'active_with_bank_id',
 };
+const NORMALIZATIONS = ['identifier-v1', 'exact-v1'];
 
 function cleanText(value, maximum, required = false) {
   if (typeof value !== 'string' || value.length > maximum || (required && !value.trim())) {
@@ -25,8 +26,8 @@ function validateVersion(input, expectedType) {
   // an extra `rows`, `bankId`, or secret property must not enter Forge KVS.
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Invalid dataset metadata.');
   const type = cleanText(input.type, 40, true);
-  if (!TYPES[type] || (expectedType && type !== expectedType)) throw new Error('Invalid dataset type.');
-  if (input.normalizationVersion !== 1 || input.commitmentAlgorithm !== 'HMAC-SHA-256') {
+  if ((!TYPES[type] && type !== 'generic_csv') || (expectedType && type !== expectedType)) throw new Error('Invalid dataset type.');
+  if (input.normalizationVersion !== (type === 'generic_csv' ? 2 : 1) || input.commitmentAlgorithm !== 'HMAC-SHA-256') {
     throw new Error('Unsupported dataset commitment.');
   }
   if (!/^[a-f0-9]{64}$/i.test(input.commitment || '')) throw new Error('Invalid dataset commitment.');
@@ -35,16 +36,33 @@ function validateVersion(input, expectedType) {
     throw new Error('Invalid dataset counts.');
   }
   if (!input.schema || typeof input.schema !== 'object' || Array.isArray(input.schema)) throw new Error('Invalid dataset schema.');
-  const fields = TYPES[type];
+  const fields = TYPES[type] || Object.keys(input.schema);
+  if (type === 'generic_csv' && (fields.length < 1 || fields.length > 50 ||
+      fields.some((field) => !/^[a-z][a-z0-9_]{0,49}$/.test(field)))) throw new Error('Invalid generic field names.');
   if (Object.keys(input.schema).some((field) => !fields.includes(field))) throw new Error('Invalid dataset schema.');
-  const schema = {};
+  const schema = Object.create(null);
   for (const field of fields) {
     const header = input.schema[field];
-    if (header === undefined && (field === 'supplier_name' || field === 'employee_name')) continue;
+    if (type !== 'generic_csv' && header === undefined && (field === 'supplier_name' || field === 'employee_name')) continue;
     schema[field] = cleanText(header, 80, true);
   }
   if (new Set(Object.values(schema).map((header) => header.toLowerCase())).size !== Object.keys(schema).length) {
     throw new Error('Duplicate dataset mapping.');
+  }
+  if (type === 'generic_csv') {
+    const comparisonFields = input.comparisonFields;
+    const referenceField = input.referenceField || null;
+    const recordFilter = input.recordFilter || null;
+    if (!Array.isArray(comparisonFields) || comparisonFields.length !== 1 || !schema[comparisonFields[0]] ||
+        (referenceField && !schema[referenceField]) || !NORMALIZATIONS.includes(input.normalization) ||
+        (recordFilter && (!schema[recordFilter.field] || recordFilter.operator !== 'equals' ||
+          !cleanText(recordFilter.value, 80, true)))) throw new Error('Invalid generic comparison settings.');
+    return { type, schema, availableFields: Object.keys(schema), comparisonFields: [...comparisonFields],
+      referenceField, normalization: input.normalization,
+      recordFilter: recordFilter && { field: recordFilter.field, operator: 'equals', value: cleanText(recordFilter.value, 80, true) },
+      selectionRule: 'configured_filter_v1', normalizationVersion: 2,
+      recordCount: input.recordCount, selectedCount: input.selectedCount,
+      commitmentAlgorithm: 'HMAC-SHA-256', commitment: input.commitment.toLowerCase() };
   }
   return {
     type, schema, availableFields: Object.keys(schema), comparisonFields: COMPARISON[type],
@@ -94,6 +112,15 @@ export function createDatasetService({ store, authorization, graph, createId = r
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     },
     async read({ accountId, id }) { return owned(accountId, id); },
+    async inspectVersion({ accountId, id, version }) {
+      // Request coordination needs only registered metadata. This method
+      // deliberately performs the same owner check as the public read path.
+      const record = await owned(accountId, id);
+      if (record.status !== 'active') throw new Error('Archived datasets cannot be contributed.');
+      const selected = record.versions.find((item) => item.version === version);
+      if (!selected) throw new Error('Select a registered dataset version.');
+      return { dataset: record, version: selected };
+    },
     async newVersion({ accountId, id, metadata }) {
       const record = await owned(accountId, id);
       if (record.status !== 'active') throw new Error('Archived datasets cannot receive versions.');
