@@ -5,6 +5,8 @@ const STATES = ['draft', 'awaiting_contributions', 'awaiting_approvals', 'author
 const OUTPUTS = ['indicator', 'count'];
 const NORMALIZATIONS = ['identifier-v1', 'exact-v1'];
 const MAX_ACTIVITY = 100;
+const executionKeys = (record) => record.execution?.sessionId
+  ? ['request', 'setup', 'response'].map((kind) => `psi:${record.id}:${record.execution.sessionId}:${kind}`) : [];
 
 function text(value, max = 500, required = false) {
   if (typeof value !== 'string' || value.length > max || (required && !value.trim())) throw new Error('Enter valid request details.');
@@ -40,7 +42,7 @@ function scope(record) {
     summary: record.summary, contributors: record.contributors.map((item) => ({
       accountId: item.accountId, requirement: item.requirement, contribution: item.contribution,
     })), reviewerAccountIds: record.reviewerAccountIds, recipientAccountIds: record.recipientAccountIds,
-    disclosure: record.disclosure, policies: record.policies };
+    disclosure: record.disclosure, policies: record.policies, protocol: record.protocol || null };
 }
 function scopeDigest(record) {
   return createHash('sha256').update(JSON.stringify(scope(record))).digest('hex');
@@ -64,6 +66,12 @@ function publicRecord(record, actor) {
   const copy = structuredClone(record);
   copy.scopeDigest = scopeDigest(record);
   copy.readyForComputation = false;
+  if (copy.execution?.result && !record.recipientAccountIds.includes(actor)) {
+    delete copy.execution.result;
+  }
+  if (copy.execution && ![record.protocol?.clientAccountId, record.protocol?.serverAccountId].includes(actor)) {
+    delete copy.execution.clientSize;
+  }
   // Only the initiator sees the Jira origin. Other participants receive an
   // approved collaboration summary, never the issue title or description.
   if (actor !== record.initiatorAccountId) copy.originIssueKey = null;
@@ -74,7 +82,7 @@ export function createCollaborationService({ store, datasets, jira, graph, creat
   now = () => new Date().toISOString() }) {
   async function present(record, actor) {
     const copy = publicRecord(record, actor);
-    if (record.status !== 'authorized') return copy;
+    if (record.status !== 'authorized' || !record.protocol) return copy;
     try {
       // Registration can be archived after approval. Recheck the exact
       // versions whenever a client reads an authorized request.
@@ -92,8 +100,8 @@ export function createCollaborationService({ store, datasets, jira, graph, creat
     if (unique.length > 12) throw new Error('Too many request participants.');
     return Promise.all(unique.map((accountId) => jira.getUser(accountId)));
   }
-  async function persist(previous, updated) {
-    await store.update(previous, updated, visibleAccounts(previous), visibleAccounts(updated));
+  async function persist(previous, updated, deletes = []) {
+    await store.update(previous, updated, visibleAccounts(previous), visibleAccounts(updated), [], deletes);
     return updated;
   }
   async function load(id, actor) {
@@ -143,7 +151,7 @@ export function createCollaborationService({ store, datasets, jira, graph, creat
         summary: text(input.summary || defaults.summary || '', 500, true),
         initiatorAccountId: accountId, originIssueKey,
         participantProfiles: Object.fromEntries(profiles.map((user) => [user.accountId, user.displayName])),
-        templateId: defaults.templateId || null, operation,
+        templateId: defaults.templateId || null, operation, protocol: null, execution: null,
         contributors: owners.map((owner, index) => ({ accountId: owner, requirement: requirements[index],
           contribution: null, approval: null })),
         reviewerAccountIds: reviewers.filter((id) => !owners.includes(id)),
@@ -175,6 +183,8 @@ export function createCollaborationService({ store, datasets, jira, graph, creat
     async revise({ accountId, id, expectedChangeNumber, input }) {
       const previous = await load(id, accountId); requireInitiator(previous, accountId); requireOpen(previous);
       requireFresh(previous, expectedChangeNumber);
+      if (previous.execution && ['awaiting_client_request', 'awaiting_server_response', 'awaiting_client_result'].includes(previous.execution.status) &&
+          Date.now() < Date.parse(previous.execution.expiresAt)) throw new Error('End the active computation before revising its scope.');
       const reviewers = ids(input.reviewerAccountIds || previous.reviewerAccountIds);
       const resultRecipients = ids(input.recipientAccountIds || previous.recipientAccountIds);
       const ownerIds = previous.status === 'draft' && input.ownerAccountIds
@@ -196,6 +206,9 @@ export function createCollaborationService({ store, datasets, jira, graph, creat
         summary: text(input.summary || previous.summary, 500, true), operation,
         reviewerAccountIds: reviewers.filter((id) => !ownerIds.includes(id)),
         recipientAccountIds: resultRecipients,
+        protocol: previous.protocol && resultRecipients.includes(previous.protocol.clientAccountId)
+          ? previous.protocol : null,
+        execution: null,
         disclosure: { permittedOutput, restrictions: [
           ...(previous.templateId === 'supplier-employee-conflict-v1' ? ['No raw banking identifiers or full records'] : []),
           ...(Array.isArray(input.restrictions)
@@ -208,10 +221,13 @@ export function createCollaborationService({ store, datasets, jira, graph, creat
           concept: text(input.requirements?.[index]?.concept || item.requirement.concept, 120, true),
         } })) };
       const updated = bump(previous, accountId, 'revised', changed, true);
-      await persist(previous, updated); return present(updated, accountId);
+      await persist(previous, updated, executionKeys(previous)); return present(updated, accountId);
     },
     async contribute({ accountId, id, expectedChangeNumber, selection }) {
       const previous = await load(id, accountId); requireOpen(previous); requireFresh(previous, expectedChangeNumber);
+      if (previous.execution && !['failed', 'expired'].includes(previous.execution.status)) {
+        throw new Error('Revise and reapprove the request before changing a computed contribution.');
+      }
       if (!['awaiting_contributions', 'awaiting_approvals', 'authorized'].includes(previous.status)) {
         throw new Error('The request has not been invited.');
       }
@@ -235,10 +251,10 @@ export function createCollaborationService({ store, datasets, jira, graph, creat
         recordFilter, selectedCount: version.selectedCount };
       const contributors = previous.contributors.map((item, index) => index === position
         ? { ...item, contribution, approval: null } : item);
-      const updated = bump(previous, accountId, 'contributed', { contributors }, true);
+      const updated = bump(previous, accountId, 'contributed', { contributors, execution: null }, true);
       if (updated.status !== 'draft') updated.status = contributors.every((item) => item.contribution)
         ? 'awaiting_approvals' : 'awaiting_contributions';
-      await persist(previous, updated); return present(updated, accountId);
+      await persist(previous, updated, executionKeys(previous)); return present(updated, accountId);
     },
     async approve({ accountId, id, expectedChangeNumber, expectedRevision, expectedDigest }) {
       const previous = await load(id, accountId); requireFresh(previous, expectedChangeNumber);
@@ -282,8 +298,26 @@ export function createCollaborationService({ store, datasets, jira, graph, creat
     async cancel({ accountId, id, expectedChangeNumber }) {
       const previous = await load(id, accountId); requireInitiator(previous, accountId); requireOpen(previous);
       requireFresh(previous, expectedChangeNumber);
-      const updated = bump(previous, accountId, 'cancelled', { status: 'cancelled' });
-      await persist(previous, updated); return present(updated, accountId);
+      const updated = bump(previous, accountId, 'cancelled', { status: 'cancelled', execution: null });
+      await persist(previous, updated, executionKeys(previous)); return present(updated, accountId);
+    },
+    async setProtocol({ accountId, id, expectedChangeNumber, clientAccountId }) {
+      const previous = await load(id, accountId); requireInitiator(previous, accountId);
+      requireOpen(previous); requireFresh(previous, expectedChangeNumber);
+      if (previous.execution && !['failed', 'expired'].includes(previous.execution.status)) {
+        throw new Error('The current computation session must finish or expire before changing roles.');
+      }
+      if (!previous.contributors.every((item) => item.contribution) ||
+          !previous.contributors.some((item) => item.accountId === clientAccountId) ||
+          !previous.recipientAccountIds.includes(clientAccountId)) {
+        throw new Error('The computing client must be a contributing owner and authorized result recipient.');
+      }
+      const serverAccountId = previous.contributors.find((item) => item.accountId !== clientAccountId).accountId;
+      const protocol = { name: 'openmined-psi-cardinality-v1', clientAccountId, serverAccountId,
+        disclosure: 'Computing client learns the exact intersection count, even for an overlap-only result, and the server set size. Server learns client set size.' };
+      if (JSON.stringify(previous.protocol) === JSON.stringify(protocol)) return present(previous, accountId);
+      const updated = bump(previous, accountId, 'protocol_roles_finalized', { protocol, execution: null }, true);
+      await persist(previous, updated, executionKeys(previous)); return present(updated, accountId);
     },
     async suggestions({ accountId, query }) {
       const users = await jira.searchUsers(query);

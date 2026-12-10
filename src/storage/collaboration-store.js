@@ -21,7 +21,7 @@ export function createCollaborationStore({ kvs }) {
       for (const accountId of accountIds) transaction = transaction.set(membershipKey(accountId, record.id), { id: record.id });
       await transaction.execute();
     },
-    async update(previous, updated, oldAccounts, newAccounts) {
+    async update(previous, updated, oldAccounts, newAccounts, messages = [], deletes = []) {
       // A conditional Custom Entity write is the compare-and-swap gate. Two
       // simultaneous decisions based on the same changeNumber cannot both win.
       const condition = new Filter().and('changeNumber', FilterConditions.equalTo(previous.changeNumber));
@@ -34,6 +34,11 @@ export function createCollaborationStore({ kvs }) {
       for (const accountId of oldAccounts.filter((id) => !newAccounts.includes(id))) {
         transaction = transaction.delete(membershipKey(accountId, updated.id));
       }
+      // PSI envelopes and the state transition commit together. A losing
+      // concurrent invocation cannot leave a message from the wrong session.
+      for (const message of messages) transaction = transaction.set(message.key, message.value, undefined,
+        { ttl: { unit: 'HOURS', value: 1 } });
+      for (const key of deletes) transaction = transaction.delete(key);
       try {
         await transaction.execute();
       } catch (error) {
@@ -42,6 +47,7 @@ export function createCollaborationStore({ kvs }) {
         throw error;
       }
     },
+    async message(key) { return kvs.get(key); },
     async idsFor(accountId) {
       const ids = [];
       let cursor;
