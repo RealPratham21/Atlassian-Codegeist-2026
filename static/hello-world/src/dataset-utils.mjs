@@ -3,6 +3,10 @@ import Papa from 'papaparse';
 // These semantic names are shared with the backend registry. The source CSV
 // headers are configurable, but only these names become registry metadata.
 export const TYPES = {
+  generic_csv: {
+    label: 'Generic CSV dataset', fields: [], optional: [], defaults: {},
+    comparison: null, rule: 'configured_filter_v1',
+  },
   supplier_banking: {
     label: 'Supplier banking register',
     fields: ['supplier_reference', 'supplier_name', 'current_bank_id', 'proposed_bank_id', 'status'],
@@ -20,6 +24,16 @@ export const TYPES = {
     rule: 'active_with_bank_id',
   },
 };
+
+export function genericSchema(headers) {
+  const used = new Set();
+  return Object.fromEntries(headers.map((header, index) => {
+    let field = header.normalize('NFKC').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 50);
+    if (!/^[a-z]/.test(field) || used.has(field)) field = `field_${index + 1}`;
+    used.add(field);
+    return [field, header];
+  }));
+}
 
 export function parseTable(text) {
   if (typeof text !== 'string' || text.length > 10_000_000) throw new Error('CSV must be UTF-8 and at most 10 MB.');
@@ -47,9 +61,41 @@ const reference = (value) => value.normalize('NFKC').trim().toUpperCase();
 export const normalizeBank = (value) => value.normalize('NFKC').replace(/\s+/g, '').toUpperCase();
 const status = (value) => value.normalize('NFKC').trim().toLowerCase().replace(/[\s-]+/g, '_');
 
-export function prepareDataset(table, type, mapping) {
+export function prepareDataset(table, type, mapping, options = {}) {
   const definition = TYPES[type];
   if (!definition || !table?.headers || !Array.isArray(table.rows)) throw new Error('Invalid CSV or dataset type.');
+  if (type === 'generic_csv') {
+    const schema = Object.fromEntries(Object.entries(mapping || {}));
+    if (!Object.keys(schema).length || Object.entries(schema).some(([field, header]) =>
+      !/^[a-z][a-z0-9_]{0,49}$/.test(field) || !table.headers.includes(header))) throw new Error('Invalid generic column mapping.');
+    const field = options.comparisonFields?.[0];
+    const referenceField = options.referenceField || null;
+    const filter = options.recordFilter || null;
+    if (!schema[field] || (referenceField && !schema[referenceField]) ||
+        !['identifier-v1', 'exact-v1'].includes(options.normalization) ||
+        (filter && (!schema[filter.field] || filter.operator !== 'equals' || !String(filter.value || '').trim()))) {
+      throw new Error('Choose a comparison field, normalization and valid record filter.');
+    }
+    const errors = []; const warnings = []; const selected = []; const seen = new Set();
+    for (let index = 0; index < table.rows.length; index++) {
+      const source = table.rows[index];
+      const cell = (semantic) => String(source[table.headers.indexOf(schema[semantic])] ?? '');
+      const ref = referenceField ? reference(cell(referenceField)) : `row-${index + 2}`;
+      if (referenceField && !ref) errors.push(`Row ${index + 2}: missing reference.`);
+      if (referenceField && seen.has(ref)) errors.push(`Row ${index + 2}: duplicate reference.`);
+      seen.add(ref);
+      const included = !filter || cell(filter.field).normalize('NFKC').trim().toLowerCase() === String(filter.value).normalize('NFKC').trim().toLowerCase();
+      if (!included) continue;
+      const value = options.normalization === 'identifier-v1' ? normalizeBank(cell(field)) : cell(field).normalize('NFKC').trim();
+      if (!value) errors.push(`Row ${index + 2}: missing comparison value.`);
+      else selected.push({ reference: ref, bank: value, status: filter ? 'filtered' : 'included' });
+    }
+    if (!selected.length) warnings.push('No rows currently satisfy the configured filter.');
+    return { schema, recordCount: table.rows.length, selectedCount: selected.length, selected,
+      errors: errors.slice(0, 30), errorCount: errors.length, warnings, warningCount: warnings.length,
+      selectionRule: definition.rule, comparisonFields: [field], referenceField,
+      normalization: options.normalization, recordFilter: filter && { field: filter.field, operator: 'equals', value: String(filter.value).trim() } };
+  }
   const schema = {};
   for (const field of definition.fields) {
     const header = mapping[field];
@@ -99,7 +145,7 @@ export function fromHex(hex) {
 }
 
 function orderedSchemaFor(type, schema) {
-  const fields = TYPES[type]?.fields;
+  const fields = type === 'generic_csv' ? Object.keys(schema || {}).sort() : TYPES[type]?.fields;
   if (!fields || !schema || typeof schema !== 'object' || Array.isArray(schema) ||
       Object.keys(schema).some((field) => !fields.includes(field) || typeof schema[field] !== 'string')) return null;
   // JSON object property order is not a reliable part of the Forge storage
@@ -107,14 +153,27 @@ function orderedSchemaFor(type, schema) {
   return fields.filter((field) => schema[field]).map((field) => [field, schema[field]]);
 }
 
-export async function commitmentFor(fileBytes, type, schema, secret) {
+function genericOptionsFor(options) {
+  const field = options?.comparisonFields?.[0];
+  const filter = options?.recordFilter;
+  if (!field || !['identifier-v1', 'exact-v1'].includes(options.normalization)) return null;
+  return [field, options.referenceField || null, options.normalization,
+    filter ? [filter.field, filter.operator, filter.value] : null];
+}
+
+export async function commitmentFor(fileBytes, type, schema, secret, options = {}) {
   const orderedSchema = orderedSchemaFor(type, schema);
+  const genericOptions = type === 'generic_csv' ? genericOptionsFor(options) : null;
   if (!orderedSchema || !(fileBytes instanceof Uint8Array) || !(secret instanceof Uint8Array) || secret.length !== 32) {
     throw new Error('Invalid commitment input.');
   }
+  if (type === 'generic_csv' && !genericOptions) throw new Error('Invalid generic commitment settings.');
   // The prefix binds the exact file bytes to the type and field mapping.
   // UTF-8 JSON property order is fixed by the semantic field list.
-  const prefix = new TextEncoder().encode(JSON.stringify(['PrivateMatchDatasetV1', type, orderedSchema]) + '\n');
+  const prefixValue = type === 'generic_csv'
+    ? ['PrivateMatchDatasetV2', type, orderedSchema, genericOptions]
+    : ['PrivateMatchDatasetV1', type, orderedSchema];
+  const prefix = new TextEncoder().encode(JSON.stringify(prefixValue) + '\n');
   const input = new Uint8Array(prefix.length + fileBytes.length);
   input.set(prefix);
   input.set(fileBytes, prefix.length);
@@ -125,13 +184,17 @@ export async function commitmentFor(fileBytes, type, schema, secret) {
 export function newSecret() { return crypto.getRandomValues(new Uint8Array(32)); }
 
 export async function verifySnapshot(fileBytes, version, recovery) {
+  if (!version || !recovery) return false;
   const registeredSchema = orderedSchemaFor(version?.type, version?.schema);
   const recoveredSchema = orderedSchemaFor(recovery?.type, recovery?.schema);
-  if (recovery?.format !== 'PrivateMatchRecoveryV1' || recovery.commitment !== version.commitment ||
+  const generic = version.type === 'generic_csv';
+  if (recovery?.format !== (generic ? 'PrivateMatchRecoveryV2' : 'PrivateMatchRecoveryV1') ||
+      recovery.commitment !== version.commitment ||
       recovery.type !== version.type || !registeredSchema || !recoveredSchema ||
       JSON.stringify(recoveredSchema) !== JSON.stringify(registeredSchema)) return false;
+  if (generic && JSON.stringify(genericOptionsFor(recovery)) !== JSON.stringify(genericOptionsFor(version))) return false;
   const secret = fromHex(recovery.secret);
   if (secret.length !== 32) return false;
-  const actual = await commitmentFor(fileBytes, version.type, version.schema, secret);
+  const actual = await commitmentFor(fileBytes, version.type, version.schema, secret, version);
   return actual === version.commitment;
 }

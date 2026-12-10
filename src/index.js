@@ -16,6 +16,9 @@ import { createRecommendationResolvers } from './backend/recommendations.js';
 import { createDatasetStore } from './storage/dataset-store.js';
 import { createDatasetService } from './services/datasets.js';
 import { createDatasetResolvers } from './backend/datasets.js';
+import { createCollaborationStore } from './storage/collaboration-store.js';
+import { createCollaborationService } from './services/collaboration.js';
+import { createCollaborationResolvers } from './backend/collaboration.js';
 
 // Build each service once per function runtime. Resolver definitions and the
 // Rovo action share these services, including the same request access policy.
@@ -28,12 +31,14 @@ const store = createRequestStore({ kvs });
 const requests = createRequestService({ store, authorization });
 const contextService = createContextService({ jira, confluence, graph });
 const datasets = createDatasetService({ store: createDatasetStore({ kvs }), authorization, graph });
+const collaboration = createCollaborationService({ store: createCollaborationStore({ kvs }), datasets, jira, graph });
 
 export const handler = makeResolver({
   ...createWorkspaceResolvers({ identity, jira }),
   ...createDiagnosticResolvers({ jira, confluence, graph, requests }),
   ...createRecommendationResolvers({ contextService }),
   ...createDatasetResolvers({ datasets }),
+  ...createCollaborationResolvers({ collaboration, contextService, datasets }),
 });
 
 const rovo = createRovoActions({ requests });
