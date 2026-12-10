@@ -35,6 +35,8 @@ export function createCollaborationResolvers({ collaboration, contextService, da
       expectedRevision: request.payload?.expectedRevision, expectedDigest: request.payload?.expectedDigest }),
     collaborationReject: (request) => collaboration.reject(mutation(request)),
     collaborationCancel: (request) => collaboration.cancel(mutation(request)),
+    collaborationSetProtocol: (request) => collaboration.setProtocol({ ...mutation(request),
+      clientAccountId: request.payload?.clientAccountId }),
     collaborationMyDatasets: (request) => datasets.list({ accountId: actor(request) }),
     collaborationSuggestions: (request) => collaboration.suggestions({ accountId: actor(request), query: request.payload?.query }),
   };
