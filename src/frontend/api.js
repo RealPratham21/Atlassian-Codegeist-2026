@@ -3,8 +3,8 @@ import { invoke } from '@forge/bridge';
 
 export function useBackend(name) {
   const [state, setState] = useState({ loading: true, data: null, error: null });
-  const reload = useCallback(async () => {
-    setState((current) => ({ ...current, loading: true, error: null }));
+  const reload = useCallback(async (silent = false) => {
+    setState((current) => ({ ...current, loading: silent === true ? current.loading : true, error: null }));
     try {
       const data = await invoke(name);
       setState({ loading: false, data, error: null });

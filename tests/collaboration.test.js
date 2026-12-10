@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createCollaborationService } from '../src/services/collaboration.js';
+import { createExecutionService } from '../src/services/execution.js';
 import { createCollaborationResolvers } from '../src/backend/collaboration.js';
 import { supplierRequestDefaults } from '../src/recommendations/supplier-request.js';
 import { commitmentFor, genericSchema, newSecret, parseTable, prepareDataset, toHex, verifySnapshot } from '../static/hello-world/src/dataset-utils.mjs';
@@ -44,7 +45,7 @@ function fixture() {
         referenceField: options.referenceField || null, recordFilter: null,
         selectedCount: 2, commitment: options.commitment || 'a'.repeat(64) }] });
   }
-  return { service, datasets, addDataset };
+  return { service, store, datasets, addDataset };
 }
 
 const input = { title: 'Compare identifiers', purpose: 'Check overlap for a documented audit', summary: 'Compare the selected registers.',
@@ -100,6 +101,67 @@ test('generic request remains private until invitation and requires two independ
   assert.equal(request.contributors.every((item) => item.approval === null), true);
   await assert.rejects(service.read({ accountId: 'outsider', id: request.id }), /unavailable/);
   assert.equal(request.originIssueKey, null);
+});
+
+test('new workflow confirms an initiator contribution at creation and authorizes after one confirmation per owner', async () => {
+  const { service, addDataset } = fixture();
+  addDataset('d1', 'daniel'); addDataset('d2', 'emma', { commitment: 'b'.repeat(64) });
+  const selection = (datasetId) => ({ datasetId, version: 1, comparisonField: 'code', normalization: 'exact-v1' });
+  let request = await service.create({ accountId: 'daniel', input: { ...input, workflowVersion: 2,
+    recipientAccountIds: ['daniel', 'sarah'], selfSelection: selection('d1') } });
+  assert.equal(request.status, 'awaiting_contributions');
+  assert.equal(request.protocol.clientAccountId, 'daniel');
+  assert.ok(request.contributors[0].approval);
+  assert.equal((await service.list({ accountId: 'emma' })).length, 1);
+  await assert.rejects(service.contribute({ accountId: 'daniel', id: request.id,
+    expectedChangeNumber: request.changeNumber, selection: selection('d1') }), /already confirmed/);
+  request = await service.contribute({ accountId: 'emma', id: request.id,
+    expectedChangeNumber: request.changeNumber, selection: selection('d2') });
+  assert.equal(request.status, 'authorized');
+  assert.equal(request.readyForComputation, true);
+  assert.equal(request.contributors.every((item) => item.approval), true);
+  const approvedRevision = request.revision;
+  request = await service.revise({ accountId: 'daniel', id: request.id,
+    expectedChangeNumber: request.changeNumber, input: { title: 'Clearer title' } });
+  assert.equal(request.status, 'authorized');
+  assert.equal(request.revision, approvedRevision);
+  assert.equal(request.contributors.every((item) => item.approval), true);
+  await assert.rejects(service.approve({ accountId: 'emma', id: request.id,
+    expectedChangeNumber: request.changeNumber }), /already includes authorization/);
+  request = await service.revise({ accountId: 'daniel', id: request.id,
+    expectedChangeNumber: request.changeNumber, input: { purpose: 'A materially different purpose' } });
+  assert.equal(request.status, 'awaiting_contributions');
+  assert.equal(request.contributors.every((item) => item.approval === null), true);
+});
+
+test('a coordinator can create a new request without contributing, but a computing owner must receive results', async () => {
+  const { service } = fixture();
+  await assert.rejects(service.create({ accountId: 'coordinator', input: { ...input, workflowVersion: 2 } }),
+    /authorized to receive/);
+  const request = await service.create({ accountId: 'coordinator', input: { ...input,
+    workflowVersion: 2, recipientAccountIds: ['emma', 'sarah'] } });
+  assert.equal(request.status, 'awaiting_contributions');
+  assert.equal(request.protocol.clientAccountId, 'emma');
+  assert.equal(request.contributors.every((item) => item.approval === null), true);
+});
+
+test('single-confirmation authorization is sufficient to start the same distributed PSI engine', async () => {
+  const { service, store, addDataset, datasets } = fixture();
+  addDataset('d1', 'daniel'); addDataset('d2', 'emma');
+  let request = await service.create({ accountId: 'daniel', input: { ...input, workflowVersion: 2,
+    recipientAccountIds: ['daniel'], selfSelection: { datasetId: 'd1', version: 1,
+      comparisonField: 'code', normalization: 'exact-v1' } } });
+  request = await service.contribute({ accountId: 'emma', id: request.id,
+    expectedChangeNumber: request.changeNumber, selection: { datasetId: 'd2', version: 1,
+      comparisonField: 'code', normalization: 'exact-v1' } });
+  const execution = createExecutionService({ store, datasets: { inspectVersion: async ({ accountId, id, version }) => {
+    const dataset = datasets.get(id);
+    if (dataset?.ownerAccountId !== accountId || dataset.status !== 'active') throw new Error('Dataset unavailable.');
+    return { dataset, version: dataset.versions.find((item) => item.version === version) };
+  } }, scopeDigest: service.scopeDigest });
+  const session = await execution.start({ accountId: 'daniel', id: request.id,
+    expectedChangeNumber: request.changeNumber });
+  assert.equal(session.status, 'awaiting_client_request');
 });
 
 test('dataset ownership, archive state, normalization, and supplier filter are enforced', async () => {

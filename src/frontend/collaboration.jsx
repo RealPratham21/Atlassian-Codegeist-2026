@@ -1,11 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { Button, Heading, Inline, Link, SectionMessage, Select, Spinner, Stack, Text,
+import { Button, DynamicTable, Heading, Inline, Link, Lozenge, SectionMessage, Select, Spinner, Stack, Text,
   TextArea, Textfield, UserPicker } from '@forge/react';
 import { invoke } from '@forge/bridge';
+import { displayDate, requestModel } from './request-model.js';
 
-const statusLabel = (status) => ({ draft: 'Draft', awaiting_contributions: 'Awaiting contributions',
-  awaiting_approvals: 'Awaiting approvals', authorized: 'Authorized',
-  rejected: 'Rejected', cancelled: 'Cancelled' })[status] || status;
 const personId = (value) => value?.id || value?.accountId || null;
 const personIds = (value) => (Array.isArray(value) ? value : value ? [value] : []).map(personId).filter(Boolean);
 const valueOf = (option) => option?.value || null;
@@ -32,7 +30,7 @@ function useAction(onSuccess) {
   return { ...state, run };
 }
 
-export function RequestForm({ issue = false, proposal = null, onCreated }) {
+export function RequestForm({ issue = false, proposal = null, actorId, onCreated, onDatasets }) {
   const [title, setTitle] = useState(proposal?.verificationType || '');
   const [purpose, setPurpose] = useState(proposal?.purpose || '');
   const [summary, setSummary] = useState(proposal?.subject?.reference
@@ -45,30 +43,54 @@ export function RequestForm({ issue = false, proposal = null, onCreated }) {
   const [conceptA, setConceptA] = useState(proposal?.datasets?.[0]?.type || 'First comparison identifier');
   const [conceptB, setConceptB] = useState(proposal?.datasets?.[1]?.type || 'Second comparison identifier');
   const [restrictions, setRestrictions] = useState('');
+  const [myDatasets, setMyDatasets] = useState([]);
+  const [selfDatasetId, setSelfDatasetId] = useState('');
+  const [selfVersion, setSelfVersion] = useState(null);
+  const [selfField, setSelfField] = useState('');
+  const [selfFilterField, setSelfFilterField] = useState('');
   const [search, setSearch] = useState('');
+  const [showSearch, setShowSearch] = useState(false);
   const [suggestions, setSuggestions] = useState({ users: [], teams: [], graphUsers: [] });
   const action = useAction(onCreated);
 
   useEffect(() => {
-    invoke('collaborationSuggestions', { query: '' }).then(setSuggestions).catch(() => {});
+    invoke('collaborationMyDatasets').then((items) => setMyDatasets(items.filter((item) => item.status === 'active'))).catch(() => {});
   }, []);
+  const ownPosition = actorId && personId(ownerA) === actorId ? 0 : actorId && personId(ownerB) === actorId ? 1 : -1;
+  const selfDataset = myDatasets.find((item) => item.id === selfDatasetId);
+  const selfRegisteredVersion = selfDataset?.versions.find((item) => item.version === selfVersion);
+  const requiredFilter = proposal?.templateId === 'supplier-employee-conflict-v1' && ownPosition >= 0
+    ? ownPosition === 0
+      ? { field: 'supplier_reference', operator: 'equals', value: proposal.subject?.reference }
+      : { field: 'status', operator: 'equals', value: 'active' }
+    : null;
+  const selfFilter = requiredFilter && selfRegisteredVersion
+    ? { ...requiredFilter, field: selfRegisteredVersion.type === 'generic_csv'
+      ? ownPosition === 0 ? selfRegisteredVersion.referenceField : selfFilterField
+      : requiredFilter.field } : null;
+  const selfIncomplete = ownPosition >= 0 && selfDatasetId &&
+    (!selfRegisteredVersion || !selfField || (requiredFilter && !selfFilter?.field));
   async function findUsers() {
     try { setSuggestions(await invoke('collaborationSuggestions', { query: search })); }
     catch { setSuggestions({ users: [], teams: [], graphUsers: [] }); }
   }
   async function create() {
-    const input = { title, purpose, summary, operation,
+    const input = { workflowVersion: 2, title, purpose, summary, operation,
       permittedOutput: operation === 'overlap' ? 'indicator' : 'count',
       ownerAccountIds: [personId(ownerA), personId(ownerB)],
       reviewerAccountIds: personIds(reviewers), recipientAccountIds: personIds(recipients),
       requirements: [{ concept: conceptA }, { concept: conceptB }],
-      restrictions: restrictions.trim() ? [restrictions.trim()] : [] };
+      restrictions: restrictions.trim() ? [restrictions.trim()] : [],
+      ...(ownPosition >= 0 && selfRegisteredVersion && selfField && (!requiredFilter || selfFilter?.field) ? { selfSelection: {
+        datasetId: selfDatasetId, version: selfVersion, comparisonField: selfField,
+        normalization: selfRegisteredVersion.normalization || 'identifier-v1', recordFilter: selfFilter,
+      } } : {}) };
     return action.run(issue ? 'collaborationCreateFromIssue' : 'collaborationCreate',
       { input, useRecommendation: Boolean(proposal) });
   }
   return <Stack space="space.200">
     <Heading size="small">{proposal ? 'Create from verification proposal' : issue ? 'Start confidential collaboration' : 'Create standalone request'}</Heading>
-    <Text>The two selected data owners will each choose their own dataset and approve independently.</Text>
+    <Text>Each data owner chooses a dataset and confirms participation once. One owner must be an authorized result recipient so computation can run in their browser.</Text>
     <Text>Title</Text><Textfield value={title} onChange={(event) => setTitle(event.target.value)} />
     <Text>Business purpose</Text><TextArea value={purpose} onChange={(event) => setPurpose(event.target.value)} />
     <Text>Collaboration summary shared with invitees (do not include restricted issue details)</Text>
@@ -83,13 +105,32 @@ export function RequestForm({ issue = false, proposal = null, onCreated }) {
     <Text>Optional reviewers</Text><UserPicker isMulti onChange={setReviewers} />
     <Text>Authorized result recipients</Text><UserPicker isMulti onChange={setRecipients} />
     <Text>Additional disclosure restriction</Text><Textfield value={restrictions} onChange={(event) => setRestrictions(event.target.value)} />
-    {suggestions.teams.length > 0 && <Text>Teamwork Graph context: {suggestions.teams.map((item) => item.displayName).join(', ')}. Membership does not grant access.</Text>}
-    {suggestions.graphUsers?.length > 0 && <Text>Teamwork Graph member suggestions: {suggestions.graphUsers.map((user) => user.displayName).join(', ')}. Select actual accounts above to invite them.</Text>}
-    <Text>Search Atlassian users if the picker does not show someone</Text>
-    <Inline space="space.100"><Textfield value={search} onChange={(event) => setSearch(event.target.value)} />
-      <Button onClick={findUsers}>Search users</Button></Inline>
-    {suggestions.users.map((user) => <Text key={user.accountId}>{user.displayName} · {user.accountId}</Text>)}
-    <Button appearance="primary" isDisabled={action.busy} onClick={create}>Create draft request</Button>
+    {ownPosition >= 0 && <Stack space="space.100">
+      <Heading size="small">Your participation</Heading>
+      <Text>Select your dataset now to confirm participation when this request is created.</Text>
+      <Select options={[{ label: 'Choose later', value: '' }, ...myDatasets.map((item) => ({ label: item.name, value: item.id }))]}
+        onChange={(option) => { setSelfDatasetId(valueOf(option)); setSelfVersion(null); setSelfField(''); }} />
+      {selfDataset && <Select options={selfDataset.versions.map((item) => ({ label: `Version ${item.version}`, value: item.version }))}
+        onChange={(option) => { setSelfVersion(valueOf(option)); setSelfField(''); }} />}
+      {selfRegisteredVersion && <Select options={options(selfRegisteredVersion.comparisonFields)}
+        onChange={(option) => setSelfField(valueOf(option))} />}
+      {selfRegisteredVersion?.type === 'generic_csv' && ownPosition === 1 && requiredFilter && <>
+        <Text>Field marking active records</Text>
+        <Select options={options(selfRegisteredVersion.availableFields)}
+          onChange={(option) => setSelfFilterField(valueOf(option))} />
+      </>}
+      {onDatasets && <Button onClick={onDatasets}>Manage your datasets</Button>}
+    </Stack>}
+    <Button onClick={() => setShowSearch(!showSearch)}>{showSearch ? 'Hide people search' : 'Need help finding a participant?'}</Button>
+    {showSearch && <Stack space="space.100">
+      <Text>Search the directory, then select the person in the pickers above.</Text>
+      <Inline space="space.100"><Textfield value={search} onChange={(event) => setSearch(event.target.value)} />
+        <Button onClick={findUsers}>Search users</Button></Inline>
+      {suggestions.users.map((user) => <Text key={user.accountId}>{user.displayName}</Text>)}
+    </Stack>}
+    <Text>The computing owner learns the exact intersection count and responding set size. The responding owner learns the computing set size. Only the permitted result is shared with recipients.</Text>
+    {selfIncomplete && <Text>Complete your dataset selection or clear it before creating the request.</Text>}
+    <Button appearance="primary" isDisabled={action.busy || selfIncomplete} onClick={create}>Create request</Button>
     {action.busy && <Spinner />}
     <Notice message={action.message} error={action.error} />
   </Stack>;
@@ -99,29 +140,9 @@ function labelFor(record, id) {
   return record.participantProfiles?.[id] || id;
 }
 
-function Scope({ record }) {
-  return <Stack space="space.150">
-    <Text>Purpose: {record.purpose}</Text>
-    <Text>Shared summary: {record.summary}</Text>
-    <Text>Operation: {record.operation === 'overlap' ? 'Overlap indicator' : 'Intersection count'}</Text>
-    <Text>Permitted output: {record.disclosure.permittedOutput}</Text>
-    {record.protocol && <Text>Protocol roles: {labelFor(record, record.protocol.clientAccountId)} computes; {labelFor(record, record.protocol.serverAccountId)} responds. {record.protocol.disclosure}</Text>}
-    <Text>Recipients: {record.recipientAccountIds.length ? record.recipientAccountIds.map((id) => labelFor(record, id)).join(', ') : 'None selected yet'}</Text>
-    {record.disclosure.restrictions.map((item, index) => <Text key={index}>Restriction: {item}</Text>)}
-    {record.contributors.map((item, index) => <Stack key={item.accountId} space="space.050">
-      <Text>Owner {index + 1}: {labelFor(record, item.accountId)} · {item.requirement.concept}</Text>
-      <Text>{item.contribution ? `${item.contribution.datasetType}, version ${item.contribution.version}; field ${item.contribution.comparisonField}; ${item.contribution.normalization}; commitment ${item.contribution.commitment.slice(0, 12)}…` : 'No dataset selected'}</Text>
-      {item.contribution?.snapshotFilter && <Text>Snapshot filter: {item.contribution.snapshotFilter.field} equals {item.contribution.snapshotFilter.value}</Text>}
-      {item.contribution?.recordFilter && <Text>Request filter: {item.contribution.recordFilter.field} equals {item.contribution.recordFilter.value}</Text>}
-      <Text>Approval: {item.approval ? `Approved revision ${item.approval.revision}` : 'Pending'}</Text>
-    </Stack>)}
-    {record.policies.map((policy) => <Link key={policy.url} href={policy.url}>{policy.title} · version {policy.version}</Link>)}
-    <Text>Scope revision {record.revision} · digest {record.scopeDigest.slice(0, 16)}…</Text>
-  </Stack>;
-}
-
-function Contribution({ record, actorId, onChanged }) {
+function Contribution({ record, actorId, onChanged, onDatasets }) {
   const owner = record.contributors.find((item) => item.accountId === actorId);
+  const [showPicker, setShowPicker] = useState(false);
   const [datasets, setDatasets] = useState([]);
   const [datasetId, setDatasetId] = useState('');
   const [versionNumber, setVersionNumber] = useState(null);
@@ -132,7 +153,22 @@ function Contribution({ record, actorId, onChanged }) {
   useEffect(() => {
     if (owner) invoke('collaborationMyDatasets').then((items) => setDatasets(items.filter((item) => item.status === 'active'))).catch(() => setDatasets([]));
   }, [owner?.accountId]);
-  if (!owner || !['awaiting_contributions', 'awaiting_approvals', 'authorized'].includes(record.status)) return null;
+  if (!owner || owner.approval || !['awaiting_contributions', 'awaiting_approvals'].includes(record.status)) return null;
+  if (record.workflowVersion === 2 && owner.contribution && !showPicker) {
+    const prior = owner.contribution;
+    return <Stack space="space.100">
+      <Heading size="small">Confirm revised scope</Heading>
+      <Text>Your selected dataset version {prior.version} and comparison field {prior.comparisonField} are still linked.</Text>
+      <Button appearance="primary" isDisabled={action.busy} onClick={() => action.run('collaborationContribute', {
+        id: record.id, expectedChangeNumber: record.changeNumber,
+        selection: { datasetId: prior.datasetId, version: prior.version,
+          comparisonField: prior.comparisonField, normalization: prior.normalization,
+          recordFilter: prior.recordFilter },
+      })}>Confirm & Participate</Button>
+      <Button onClick={() => setShowPicker(true)}>Choose a different dataset</Button>
+      <Notice message={action.message} error={action.error} />
+    </Stack>;
+  }
   const dataset = datasets.find((item) => item.id === datasetId);
   const version = dataset?.versions.find((item) => item.version === versionNumber);
   const requiredFilter = owner.requirement.requiredFilter;
@@ -142,7 +178,7 @@ function Contribution({ record, actorId, onChanged }) {
   const selectedFilter = requiredFilter ? { field: templateField, operator: 'equals', value: requiredFilter.value }
     : (filterField ? { field: filterField, operator: 'equals', value: filterValue } : null);
   return <Stack space="space.150">
-    <Heading size="small">Your dataset contribution</Heading>
+    <Heading size="small">Confirm your participation</Heading>
     <Text>Requirement: {owner.requirement.concept}</Text>
     <Text>Choose one of your active datasets</Text>
     <Select options={datasets.map((item) => ({ label: `${item.name} (${item.type})`, value: item.id }))}
@@ -166,8 +202,9 @@ function Contribution({ record, actorId, onChanged }) {
         id: record.id, expectedChangeNumber: record.changeNumber,
         selection: { datasetId, version: versionNumber, comparisonField: field,
           normalization: version.normalization || 'identifier-v1', recordFilter: selectedFilter },
-      })}>Confirm this contribution</Button></>}
-    <Text>No CSV or recovery file is selected in this phase.</Text>
+      })}>{record.workflowVersion === 2 ? 'Confirm & Participate' : 'Confirm contribution'}</Button></>}
+    {onDatasets && <Button onClick={onDatasets}>Register or restore a dataset</Button>}
+    <Text>This confirms your exact dataset version, comparison field, request scope and protocol disclosure. The browser verifies your local snapshot before computation.</Text>
     <Notice message={action.message} error={action.error} />
   </Stack>;
 }
@@ -215,100 +252,117 @@ function Revise({ record, onChanged }) {
           personId(ownerB) || record.contributors[1].accountId] } : {}),
         ...(reviewers !== null ? { reviewerAccountIds: personIds(reviewers) } : {}),
         ...(recipients !== null ? { recipientAccountIds: personIds(recipients) } : {}) },
-    })}>Save new revision and reset approvals</Button>
+    })}>Save changes</Button>
     <Notice message={action.message} error={action.error} />
   </Stack>;
 }
 
-export function RequestDetails({ record, actorId, onChanged, onExecute }) {
+// The same compact detail view is used wherever a request is opened. Expanded
+// scope and activity are available on demand, rather than repeated in lists.
+export function RequestDetails({ record, actorId, onChanged, onDatasets, compact = false }) {
+  const model = requestModel(record, actorId);
+  const [showScope, setShowScope] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
+  const [showControls, setShowControls] = useState(false);
   const [showRevise, setShowRevise] = useState(false);
-  const eligibleClients = record.contributors.filter((item) => record.recipientAccountIds.includes(item.accountId));
-  const [clientId, setClientId] = useState(record.protocol?.clientAccountId || eligibleClients[0]?.accountId || '');
   const action = useAction(onChanged);
-  const isInitiator = record.initiatorAccountId === actorId;
   const owner = record.contributors.find((item) => item.accountId === actorId);
+  const isInitiator = record.initiatorAccountId === actorId;
   return <Stack space="space.200">
-    <Heading size="small">{record.title}</Heading>
-    <Text>{statusLabel(record.status)} · request {record.id}</Text>
-    {record.status === 'authorized' && <Text>{record.readyForComputation ? 'Ready for private computation in the Datasets tab.' : 'Finalize protocol roles or restore an active dataset version before computation.'}</Text>}
-    {record.execution && <Text>Computation: {record.execution.status} · attempt {record.execution.attempt} of 2</Text>}
-    {record.execution?.result && <Text>Approved finding: {record.operation === 'overlap'
-      ? (record.execution.result.overlap ? 'Overlap detected' : 'No overlap detected')
-      : `${record.execution.result.count} matching identifiers`}</Text>}
-    {record.readyForComputation && owner && onExecute && <Button appearance="primary" onClick={onExecute}>
-      {record.execution ? 'Participate in private computation' : 'Execute private computation'}
-    </Button>}
-    {record.originIssueKey && <Text>Origin: {record.originIssueKey}</Text>}
-    <Scope record={record} />
-    {isInitiator && record.contributors.every((item) => item.contribution) && eligibleClients.length > 0 &&
-      !['rejected', 'cancelled'].includes(record.status) && (!record.execution || ['failed', 'expired'].includes(record.execution.status)) &&
-      <Stack space="space.100">
-        <Heading size="small">Finalize private computation roles</Heading>
-        <Text>The computing owner must be an authorized result recipient. That owner learns the exact intersection count, even when the shared result is only yes or no. The responding owner learns the computing set size. Saving roles creates a new scope revision and clears both approvals.</Text>
-        <Select options={eligibleClients.map((item) => ({ label: labelFor(record, item.accountId), value: item.accountId }))}
-          value={eligibleClients.find((item) => item.accountId === clientId) ? { label: labelFor(record, clientId), value: clientId } : null}
-          onChange={(option) => setClientId(valueOf(option))} />
-        <Button isDisabled={action.busy || !clientId} onClick={() => action.run('collaborationSetProtocol',
-          { id: record.id, expectedChangeNumber: record.changeNumber, clientAccountId: clientId })}>Save roles and require fresh approvals</Button>
-      </Stack>}
+    <Inline space="space.100"><Heading size="small">{record.title}</Heading><Lozenge>{model.status}</Lozenge></Inline>
+    <Text>{record.summary}</Text>
+    <Text>Data owners: {model.names.join(' and ')}</Text>
+    {model.origin && <Text>Work item: {model.origin}</Text>}
+    {model.outcome && <SectionMessage appearance="success" title={model.outcome}>
+      <Text>Verification complete. This result is visible only to authorized recipients.</Text>
+    </SectionMessage>}
+    {!model.completed && !model.closed && record.status === 'authorized' &&
+      <Text>Private verification is in progress. Each owner’s browser must be open with its local vault unlocked. Processing resumes when they reconnect.</Text>}
+    {!compact && <Button onClick={() => setShowScope(!showScope)}>{showScope ? 'Hide scope and policies' : 'Review scope and policies'}</Button>}
+    {showScope && <Stack space="space.100">
+      <Text>Purpose: {record.purpose}</Text>
+      <Text>Result: {record.operation === 'overlap' ? 'Overlap indicator' : 'Intersection count'}</Text>
+      <Text>Recipients: {record.recipientAccountIds.map((id) => labelFor(record, id)).join(', ')}</Text>
+      {record.contributors.map((item) => <Text key={item.accountId}>{labelFor(record, item.accountId)}: {item.requirement.concept}
+        {item.contribution ? ` · version ${item.contribution.version} · ${item.contribution.comparisonField}` : ' · dataset pending'}</Text>)}
+      {record.protocol && <Text>Protocol disclosure: {record.protocol.disclosure}</Text>}
+      {record.disclosure.restrictions.map((item, index) => <Text key={index}>{item}</Text>)}
+      {record.policies.map((policy) => <Link key={policy.url} href={policy.url}>{policy.title}</Link>)}
+    </Stack>}
     {record.status === 'draft' && isInitiator && <Button appearance="primary" isDisabled={action.busy}
-      onClick={() => action.run('collaborationInvite', { id: record.id, expectedChangeNumber: record.changeNumber })}>Invite selected participants</Button>}
-    {isInitiator && !['rejected', 'cancelled'].includes(record.status) && <>
-      <Button onClick={() => setShowRevise((shown) => !shown)}>{showRevise ? 'Hide scope editor' : 'Revise request'}</Button>
-      {showRevise && <Revise key={`${record.id}-${record.revision}`} record={record} onChanged={onChanged} />}
-      <Button appearance="danger" isDisabled={action.busy}
-        onClick={() => action.run('collaborationCancel', { id: record.id, expectedChangeNumber: record.changeNumber })}>Cancel request</Button>
-    </>}
-    <Contribution key={`${record.id}-${record.revision}`} record={record} actorId={actorId} onChanged={onChanged} />
-    {owner && record.status === 'awaiting_approvals' && !owner.approval && <Stack space="space.100">
-      <Text>Review the complete scope above. Approval applies only to revision {record.revision} and its digest.</Text>
+      onClick={() => action.run('collaborationInvite', { id: record.id, expectedChangeNumber: record.changeNumber })}>Share request</Button>}
+    {owner && !model.completed && !model.closed && record.status !== 'draft' && !owner.approval &&
+      (record.workflowVersion === 2 || !owner.contribution) &&
+      <Contribution key={`${record.id}-${record.revision}`} record={record} actorId={actorId}
+        onChanged={onChanged} onDatasets={onDatasets} />}
+    {record.workflowVersion !== 2 && owner && record.status === 'awaiting_approvals' && !owner.approval &&
       <Button appearance="primary" isDisabled={action.busy} onClick={() => action.run('collaborationApprove', {
         id: record.id, expectedChangeNumber: record.changeNumber, expectedRevision: record.revision,
-        expectedDigest: record.scopeDigest,
-      })}>Approve this exact scope</Button>
-    </Stack>}
-    {owner && ['awaiting_contributions', 'awaiting_approvals'].includes(record.status) && <Button appearance="danger" isDisabled={action.busy}
-      onClick={() => action.run('collaborationReject', { id: record.id, expectedChangeNumber: record.changeNumber })}>Decline participation</Button>}
-    <Heading size="small">Activity</Heading>
-    {record.activity.map((item, index) => <Text key={index}>{item.at}: {labelFor(record, item.actorAccountId)} {item.type} (revision {item.revision})</Text>)}
+        expectedDigest: record.scopeDigest })}>Approve this scope</Button>}
+    {owner && !model.completed && !model.closed && !owner.approval && record.status !== 'draft' &&
+      <Button appearance="danger" isDisabled={action.busy} onClick={() => action.run('collaborationReject',
+        { id: record.id, expectedChangeNumber: record.changeNumber })}>Decline participation</Button>}
+    {isInitiator && !model.completed && !model.closed && <>
+      <Button onClick={() => setShowControls(!showControls)}>{showControls ? 'Hide controls' : 'Request controls'}</Button>
+      {showControls && <Stack space="space.100">
+        <Text>Changing the scope requires fresh consent from both owners.</Text>
+        <Button onClick={() => setShowRevise(!showRevise)}>{showRevise ? 'Hide scope editor' : 'Revise request'}</Button>
+        {showRevise && <Revise key={`${record.id}-${record.revision}`} record={record} onChanged={onChanged} />}
+        <Button appearance="danger" isDisabled={action.busy} onClick={() => action.run('collaborationCancel',
+          { id: record.id, expectedChangeNumber: record.changeNumber })}>Cancel request</Button>
+      </Stack>}
+    </>}
+    {!compact && <Button onClick={() => setShowHistory(!showHistory)}>{showHistory ? 'Hide activity' : 'Show activity'}</Button>}
+    {showHistory && record.activity.map((item, index) => <Text key={index}>
+      {displayDate(item.at)} · {labelFor(record, item.actorAccountId)} · {item.type.replaceAll('_', ' ')}</Text>)}
     <Notice message={action.message} error={action.error} />
   </Stack>;
 }
 
-export function RequestsView({ records, actorId, onChanged, onExecute }) {
+export function RequestsView({ records, actorId, onChanged, onDatasets, focusId }) {
   const [creating, setCreating] = useState(false);
   const [selectedId, setSelectedId] = useState(null);
-  const selected = records.find((item) => item.id === selectedId);
+  const [filter, setFilter] = useState('all');
+  useEffect(() => { if (focusId) setSelectedId(focusId); }, [focusId]);
+  const visible = records.filter((record) => filter === 'all' ||
+    (filter === 'created' && record.initiatorAccountId === actorId) ||
+    (filter === 'received' && record.initiatorAccountId !== actorId) ||
+    (filter === 'completed' && requestModel(record, actorId).completed) ||
+    (filter === 'active' && !requestModel(record, actorId).completed && !requestModel(record, actorId).closed));
+  const selected = records.find((record) => record.id === selectedId);
   return <Stack space="space.250">
-    <Heading size="medium">Verification Requests</Heading>
-    <Button onClick={() => setCreating((shown) => !shown)}>{creating ? 'Hide request form' : 'Create standalone request'}</Button>
-    {creating && <RequestForm onCreated={() => { setCreating(false); onChanged(); }} />}
-    {records.length === 0 && <Text>No requests are available to your account.</Text>}
-    {records.map((record) => <Button key={record.id} onClick={() => setSelectedId(record.id)}>
-      {record.title} · {statusLabel(record.status)} · {record.initiatorAccountId === actorId ? 'created by you' : 'received'}
-    </Button>)}
-    {selected && <RequestDetails key={`${selected.id}-${selected.changeNumber}`} record={selected} actorId={actorId} onChanged={onChanged} onExecute={onExecute} />}
+    <Heading size="medium">Verification requests</Heading>
+    <Button appearance="primary" onClick={() => setCreating(!creating)}>{creating ? 'Close form' : 'New request'}</Button>
+    {creating && <RequestForm actorId={actorId} onDatasets={onDatasets}
+      onCreated={(record) => { setCreating(false); setSelectedId(record.id); onChanged(); }} />}
+    <Select options={options(['all', 'active', 'completed', 'created', 'received'])}
+      value={{ label: filter, value: filter }} onChange={(option) => setFilter(valueOf(option))} />
+    {visible.length === 0 && <Text>No requests in this view.</Text>}
+    {visible.length > 0 && <DynamicTable head={{ cells: [{ key: 'title', content: 'Request' },
+      { key: 'status', content: 'Status' }, { key: 'owners', content: 'Data owners' },
+      { key: 'updated', content: 'Updated' }] }}
+      rows={visible.map((record) => { const model = requestModel(record, actorId);
+        return { key: record.id, cells: [
+          { key: 'title', content: <Button onClick={() => setSelectedId(record.id)}>{record.title}</Button> },
+          { key: 'status', content: model.status }, { key: 'owners', content: model.names.join(', ') },
+          { key: 'updated', content: displayDate(model.updatedAt) },
+        ] }; })} />}
+    {selected && <Stack space="space.150"><Heading size="small">Request details</Heading>
+      <RequestDetails key={`${selected.id}-${selected.changeNumber}`} record={selected} actorId={actorId}
+        onChanged={onChanged} onDatasets={onDatasets} /></Stack>}
   </Stack>;
 }
 
-export function ApprovalsView({ records, actorId, onChanged, onExecute }) {
-  const incoming = records.filter((record) => record.contributors.some((item) => item.accountId === actorId) &&
-    ['awaiting_contributions', 'awaiting_approvals', 'authorized'].includes(record.status));
-  return <Stack space="space.250">
-    <Heading size="medium">Approvals and invitations</Heading>
-    {incoming.length === 0 && <Text>No contribution or approval actions are assigned to you.</Text>}
-    {incoming.map((record) => <RequestDetails key={`${record.id}-${record.changeNumber}`} record={record} actorId={actorId} onChanged={onChanged} onExecute={onExecute} />)}
-  </Stack>;
-}
-
-export function RequestOverview({ records, actorId }) {
-  const pending = records.filter((record) => record.contributors.some((item) => item.accountId === actorId &&
-    ((record.status === 'awaiting_contributions' && !item.contribution) ||
-      (record.status === 'awaiting_approvals' && !item.approval))));
-  return <Stack space="space.150">
-    <Heading size="small">Collaboration activity</Heading>
-    <Text>{records.length} requests visible · {pending.length} actions waiting for you · {records.filter((item) => item.status === 'authorized').length} authorized</Text>
-    {pending.map((record) => <Text key={record.id}>Action needed: {record.title} · {statusLabel(record.status)}</Text>)}
-    {records.length === 0 && <Text>No collaboration requests yet.</Text>}
+export function ApprovalsView({ records, actorId, onOpen }) {
+  const pending = records.map((record) => ({ record, model: requestModel(record, actorId) }))
+    .filter(({ model }) => model.pending);
+  return <Stack space="space.200">
+    <Heading size="medium">Your actions</Heading>
+    {pending.length === 0 && <Text>You are up to date. No participation decisions are waiting for you.</Text>}
+    {pending.map(({ record, model }) => <Stack key={record.id} space="space.050">
+      <Heading size="small">{record.title}</Heading>
+      <Text>{model.action} · {record.summary}</Text>
+      <Button onClick={() => onOpen(record.id)}>Open request</Button>
+    </Stack>)}
   </Stack>;
 }
