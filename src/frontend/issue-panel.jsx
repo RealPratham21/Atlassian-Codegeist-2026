@@ -4,6 +4,7 @@ import { invoke, router } from '@forge/bridge';
 import { useBackend } from './api.js';
 import { ErrorView, LoadingView } from './components.jsx';
 import { Diagnostics } from './diagnostics.jsx';
+import { RequestDetails, RequestForm } from './collaboration.jsx';
 
 export function IssuePanel() {
   const { data, error, loading, reload } = useBackend('issuePanelContext');
@@ -11,6 +12,8 @@ export function IssuePanel() {
   const [navigationError, setNavigationError] = useState(null);
   const [analysis, setAnalysis] = useState({ loading: false, result: null, error: null });
   const [reviewOpen, setReviewOpen] = useState(false);
+  const [creationMode, setCreationMode] = useState(null);
+  const requests = useBackend('collaborationIssueList');
 
   async function analyze() {
     setReviewOpen(false);
@@ -50,6 +53,21 @@ export function IssuePanel() {
       {analysis.error && <SectionMessage appearance="error" title="Analysis unavailable"><Text>{analysis.error}</Text></SectionMessage>}
       {analysis.result && <Recommendation result={analysis.result} reviewOpen={reviewOpen}
         onToggleReview={() => setReviewOpen((open) => !open)} />}
+      <Button onClick={() => setCreationMode((mode) => mode === 'manual' ? null : 'manual')}>
+        {creationMode === 'manual' ? 'Hide manual collaboration form' : 'Start confidential collaboration'}
+      </Button>
+      {analysis.result?.recommendation?.status === 'supported' && <Button onClick={() => setCreationMode((mode) => mode === 'proposal' ? null : 'proposal')}>
+        {creationMode === 'proposal' ? 'Hide proposal request form' : 'Create request from this proposal'}
+      </Button>}
+      {creationMode && <RequestForm key={creationMode} issue
+        proposal={creationMode === 'proposal' ? analysis.result?.recommendation?.proposal : null}
+        onCreated={() => { setCreationMode(null); requests.reload(); }} />}
+      <Heading size="small">Requests for this work item</Heading>
+      {requests.loading && <Spinner />}
+      {requests.error && <SectionMessage appearance="warning"><Text>{requests.error}</Text></SectionMessage>}
+      {(requests.data || []).length === 0 && !requests.loading && <Text>No requests visible to your account yet.</Text>}
+      {(requests.data || []).map((record) => <RequestDetails key={`${record.id}-${record.changeNumber}`}
+        record={record} actorId={data.identity.accountId} onChanged={requests.reload} />)}
       <Button appearance="primary" onClick={openWorkspace}>Open Private Match workspace</Button>
       {navigationError && <SectionMessage appearance="error"><Text>{navigationError}</Text></SectionMessage>}
       {data.diagnosticsEnabled && <Button onClick={() => setShowDiagnostics((shown) => !shown)}>

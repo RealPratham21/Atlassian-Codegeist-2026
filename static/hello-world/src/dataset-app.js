@@ -1,5 +1,5 @@
 import { invoke } from '@forge/bridge';
-import { commitmentFor, newSecret, parseTable, prepareDataset, suggestedMapping, toHex, TYPES, verifySnapshot } from './dataset-utils.mjs';
+import { commitmentFor, genericSchema, newSecret, parseTable, prepareDataset, suggestedMapping, toHex, TYPES, verifySnapshot } from './dataset-utils.mjs';
 import './style.css';
 
 // CSV bytes and the HMAC key exist only in this Frame's memory or in files the
@@ -65,6 +65,7 @@ async function details(id) {
       card.append(node('p', `${version.recordCount} rows · ${version.selectedCount} selected · ${version.selectionRule}`));
       card.append(node('p', `Mapped fields: ${Object.entries(version.schema).map(([field, header]) => `${field} → ${header}`).join(', ')}`));
       card.append(node('p', `Comparison field: ${version.comparisonFields.join(', ')} · HMAC commitment: ${version.commitment.slice(0, 12)}…`));
+      if (version.type === 'generic_csv') card.append(node('p', `Reference: ${version.referenceField || 'none'} · Normalization: ${version.normalization} · Filter: ${version.recordFilter ? `${version.recordFilter.field} equals ${version.recordFilter.value}` : 'none'}`));
       area.append(card);
     }
     $('verify-version').replaceChildren(...dataset.versions.map((version) => {
@@ -83,7 +84,7 @@ function begin(dataset = null) {
   $('type').value = dataset?.type || 'supplier_banking'; $('type').disabled = Boolean(dataset);
   $('form-heading').textContent = dataset ? `Register version ${dataset.currentVersion + 1} of ${dataset.name}` : 'Register dataset';
   $('save').textContent = dataset ? 'Register new version' : 'Register dataset metadata'; $('save').disabled = true;
-  show('mapping-panel', false); show('validation-panel', false); show('register-panel', true);
+  show('mapping-panel', false); show('generic-options', false); show('validation-panel', false); show('register-panel', true);
   $('register-panel').scrollIntoView({ behavior: 'smooth' });
 }
 
@@ -96,8 +97,21 @@ async function readCsv(file) {
 
 function renderMapping() {
   const type = $('type').value;
-  const suggested = suggestedMapping(state.table.headers, type);
   const area = $('mapping'); area.replaceChildren();
+  show('generic-options', type === 'generic_csv');
+  if (type === 'generic_csv') {
+    const schema = genericSchema(state.table.headers);
+    state.genericSchema = schema;
+    area.append(node('p', `Detected fields: ${Object.entries(schema).map(([field, header]) => `${field} → ${header}`).join(', ')}`));
+    for (const id of ['generic-comparison', 'generic-reference', 'generic-filter-field']) {
+      const select = $(id); select.replaceChildren();
+      if (id !== 'generic-comparison') { const option = node('option', 'None'); option.value = ''; select.append(option); }
+      for (const [field, header] of Object.entries(schema)) { const option = node('option', header); option.value = field; select.append(option); }
+    }
+    show('mapping-panel', true);
+    return;
+  }
+  const suggested = suggestedMapping(state.table.headers, type);
   for (const field of TYPES[type].fields) {
     const label = node('label', `${field}${TYPES[type].optional.includes(field) ? ' (optional)' : ''}`);
     const select = document.createElement('select'); select.dataset.field = field;
@@ -110,8 +124,13 @@ function renderMapping() {
 
 async function prepare() {
   try {
-    const mapping = Object.fromEntries([...document.querySelectorAll('#mapping select')].map((select) => [select.dataset.field, select.value]));
-    const result = prepareDataset(state.table, $('type').value, mapping);
+    const generic = $('type').value === 'generic_csv';
+    const mapping = generic ? state.genericSchema : Object.fromEntries([...document.querySelectorAll('#mapping select')].map((select) => [select.dataset.field, select.value]));
+    const filterField = $('generic-filter-field').value;
+    const options = generic ? { comparisonFields: [$('generic-comparison').value], referenceField: $('generic-reference').value || null,
+      normalization: $('generic-normalization').value,
+      recordFilter: filterField ? { field: filterField, operator: 'equals', value: $('generic-filter-value').value.trim() } : null } : {};
+    const result = prepareDataset(state.table, $('type').value, mapping, options);
     state.prepared = result;
     const validation = $('validation'); validation.replaceChildren();
     validation.append(node('p', `${result.recordCount} rows · ${result.selectedCount} selected · ${result.errorCount} errors · ${result.warningCount} warnings.`));
@@ -122,10 +141,12 @@ async function prepare() {
     show('validation-panel', true);
     if (result.errorCount) { $('save').disabled = true; report('Fix CSV errors before registration.', true); return; }
     const secret = newSecret();
-    const commitment = await commitmentFor(state.bytes, $('type').value, result.schema, secret);
-    state.recovery = { format: 'PrivateMatchRecoveryV1', datasetId: state.target?.id || null,
+    const commitment = await commitmentFor(state.bytes, $('type').value, result.schema, secret, result);
+    state.recovery = { format: generic ? 'PrivateMatchRecoveryV2' : 'PrivateMatchRecoveryV1', datasetId: state.target?.id || null,
       version: state.target ? state.target.currentVersion + 1 : 1, type: $('type').value,
-      schema: result.schema, commitment, secret: toHex(secret) };
+      schema: result.schema, commitment, secret: toHex(secret),
+      ...(generic ? { comparisonFields: result.comparisonFields, referenceField: result.referenceField,
+        normalization: result.normalization, recordFilter: result.recordFilter } : {}) };
     state.downloaded = false; $('save').disabled = true;
     report('Validation passed. Download and keep the private recovery file before registering.');
   } catch (error) { state.prepared = null; $('save').disabled = true; report(failure(error), true); }
@@ -136,7 +157,11 @@ async function save(event) {
   if (!state.downloaded || !state.recovery || state.prepared?.errorCount) return;
   const metadata = { name: $('name').value.trim(), description: $('description').value.trim(), type: $('type').value,
     schema: state.prepared.schema, recordCount: state.prepared.recordCount, selectedCount: state.prepared.selectedCount,
-    normalizationVersion: 1, commitmentAlgorithm: 'HMAC-SHA-256', commitment: state.recovery.commitment };
+    normalizationVersion: $('type').value === 'generic_csv' ? 2 : 1,
+    commitmentAlgorithm: 'HMAC-SHA-256', commitment: state.recovery.commitment,
+    ...($('type').value === 'generic_csv' ? { comparisonFields: state.prepared.comparisonFields,
+      referenceField: state.prepared.referenceField, normalization: state.prepared.normalization,
+      recordFilter: state.prepared.recordFilter } : {}) };
   $('save').disabled = true;
   try {
     const result = state.target
@@ -160,7 +185,7 @@ async function verify() {
     const recoveryFile = $('verify-recovery').files[0];
     if (!$('verify-csv').files[0] || !recoveryFile) throw new Error('Select the original CSV and private recovery JSON.');
     const { bytes, table } = await readCsv($('verify-csv').files[0]);
-    const prepared = prepareDataset(table, version.type, version.schema);
+    const prepared = prepareDataset(table, version.type, version.schema, version);
     if (prepared.errorCount || prepared.recordCount !== version.recordCount || prepared.selectedCount !== version.selectedCount) {
       throw new Error('The selected CSV does not match this registered version.');
     }
@@ -196,6 +221,7 @@ $('file').onchange = async (event) => {
 };
 $('type').onchange = () => { state.prepared = null; state.recovery = null; $('save').disabled = true; if (state.table) renderMapping(); show('validation-panel', false); };
 $('mapping').onchange = () => { state.prepared = null; state.recovery = null; $('save').disabled = true; show('validation-panel', false); };
+$('generic-options').onchange = () => { state.prepared = null; state.recovery = null; $('save').disabled = true; show('validation-panel', false); };
 $('prepare').onclick = prepare;
 $('download-recovery').onclick = () => {
   if (!state.recovery) return;

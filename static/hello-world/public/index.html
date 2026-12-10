@@ -27,9 +27,19 @@
       <form id="register-form">
         <label>Name <input id="name" maxlength="100" required></label>
         <label>Description <textarea id="description" maxlength="300"></textarea></label>
-        <label>Type <select id="type"><option value="supplier_banking">Supplier banking register</option><option value="employee_payroll">Employee payroll banking register</option></select></label>
+        <label>Type <select id="type"><option value="supplier_banking">Supplier banking register</option><option value="employee_payroll">Employee payroll banking register</option><option value="generic_csv">Generic CSV dataset</option></select></label>
         <label>Local CSV <input id="file" type="file" accept=".csv,text/csv" required></label>
-        <section id="mapping-panel" hidden><h3>Map CSV columns</h3><div id="mapping"></div><button id="prepare" type="button">Validate and prepare</button></section>
+        <section id="mapping-panel" hidden><h3>Map CSV columns</h3><div id="mapping"></div>
+          <section id="generic-options" hidden>
+          <label>Comparison field <select id="generic-comparison"></select></label>
+          <label>Optional record reference <select id="generic-reference"></select></label>
+          <label>Normalization <select id="generic-normalization"><option value="identifier-v1">Identifier: remove whitespace and uppercase</option><option value="exact-v1">Exact text: Unicode NFKC and trim</option></select></label>
+          <label>Optional filter field <select id="generic-filter-field"></select></label>
+          <label>Filter equals value <input id="generic-filter-value" maxlength="80" placeholder="Leave empty when no filter is selected"></label>
+          <p>A filter value is metadata that may later be shown to request participants. Do not enter a private identifier here.</p>
+          </section>
+          <button id="prepare" type="button">Validate and prepare</button>
+        </section>
         <section id="validation-panel" hidden>
           <h3>Local validation</h3><div id="validation"></div>
           <p>Masked preview of up to five selected records:</p><ul id="preview"></ul>

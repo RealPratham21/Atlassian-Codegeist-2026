@@ -26,6 +26,25 @@ export function createJiraService({ api, route }) {
     return response.json();
   }
 
+  async function getUser(accountId) {
+    if (typeof accountId !== 'string' || !accountId || accountId.length > 150) throw new Error('Select an Atlassian user.');
+    const response = await api.asUser().requestJira(route`/rest/api/3/user?accountId=${accountId}`);
+    requireOk(response, 'Jira user lookup');
+    const user = await response.json();
+    if (user.accountId !== accountId || user.active === false || user.accountType !== 'atlassian') {
+      throw new Error('Select an active Atlassian user.');
+    }
+    return { accountId: user.accountId, displayName: user.displayName };
+  }
+
+  async function searchUsers(query) {
+    if (typeof query !== 'string' || query.trim().length < 2 || query.length > 80) return [];
+    const response = await api.asUser().requestJira(route`/rest/api/3/user/search?query=${query}&maxResults=20`);
+    requireOk(response, 'Jira user search');
+    return (await response.json()).filter((user) => user.active !== false && user.accountType === 'atlassian')
+      .map((user) => ({ accountId: user.accountId, displayName: user.displayName }));
+  }
+
   async function context({ accountId, issueKey }) {
     const [identity, issue] = await Promise.all([getCurrentUser(accountId), getIssue(issueKey)]);
     return {
@@ -75,5 +94,5 @@ export function createJiraService({ api, route }) {
     return { accessible: true, httpStatus: response.status };
   }
 
-  return { getCurrentUser, getIssue, context, accessProbe };
+  return { getCurrentUser, getIssue, getUser, searchUsers, context, accessProbe };
 }
