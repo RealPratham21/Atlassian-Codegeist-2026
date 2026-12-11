@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { nextComputationStep } from '../static/hello-world/src/execution-state.mjs';
+import { isActiveVerification, nextComputationStep, participationStage } from '../static/hello-world/src/execution-state.mjs';
 
 const record = { status: 'authorized', readyForComputation: true,
   protocol: { clientAccountId: 'daniel', serverAccountId: 'emma' }, execution: null };
@@ -16,4 +16,16 @@ test('browser orchestration advances only for the owner whose local step is due'
   assert.equal(nextComputationStep({ ...record, execution: session('completed') }, 'daniel', true, now), null);
   assert.equal(nextComputationStep({ ...record, execution: session('awaiting_server_response') }, 'daniel', true,
     now + 31 * 60 * 60 * 1000), 'begin');
+});
+
+test('closed requests stay out of the active queue and pending owners are identified', () => {
+  const pending = { ...record, status: 'awaiting_contributions', participantProfiles: {
+    daniel: 'Daniel Carter', emma: 'Emma Wilson',
+  }, contributors: [{ accountId: 'daniel', approval: { at: 'now' } },
+    { accountId: 'emma', approval: null }] };
+  assert.equal(isActiveVerification(pending, 'daniel'), true);
+  assert.equal(isActiveVerification({ ...pending, status: 'cancelled' }, 'daniel'), false);
+  assert.equal(isActiveVerification({ ...pending, status: 'rejected' }, 'emma'), false);
+  assert.equal(participationStage(pending, 'daniel'), 'Waiting for Emma Wilson to confirm in Verification Requests');
+  assert.equal(participationStage(pending, 'emma'), 'Your confirmation is needed in Verification Requests');
 });
