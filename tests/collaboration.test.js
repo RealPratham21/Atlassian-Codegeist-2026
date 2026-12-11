@@ -134,6 +134,35 @@ test('new workflow confirms an initiator contribution at creation and authorizes
   assert.equal(request.contributors.every((item) => item.approval === null), true);
 });
 
+test('pending requests reconcile valid decisions and expose stale decisions for reconfirmation', async () => {
+  const { service, store, addDataset } = fixture();
+  addDataset('d1', 'daniel'); addDataset('d2', 'emma');
+  const selection = (datasetId) => ({ datasetId, version: 1, comparisonField: 'code', normalization: 'exact-v1' });
+  let request = await service.create({ accountId: 'daniel', input: { ...input, workflowVersion: 2,
+    recipientAccountIds: ['daniel'], selfSelection: selection('d1') } });
+  request = await service.contribute({ accountId: 'emma', id: request.id,
+    expectedChangeNumber: request.changeNumber, selection: selection('d2') });
+  const stored = await store.get(request.id);
+  await store.update(stored, { ...stored, status: 'awaiting_contributions', changeNumber: stored.changeNumber + 1 });
+  request = await service.read({ accountId: 'daniel', id: request.id });
+  assert.equal(request.status, 'authorized');
+  assert.equal(request.contributors.every((item) => item.confirmed), true);
+
+  const current = await store.get(request.id);
+  const stale = structuredClone(current);
+  stale.status = 'awaiting_contributions';
+  stale.changeNumber += 1;
+  stale.contributors[0].approval.scopeDigest = 'stale';
+  await store.update(current, stale);
+  request = await service.read({ accountId: 'daniel', id: request.id });
+  assert.equal(request.status, 'awaiting_contributions');
+  assert.equal(request.contributors[0].confirmed, false);
+  assert.equal(request.contributors[1].confirmed, true);
+  request = await service.contribute({ accountId: 'daniel', id: request.id,
+    expectedChangeNumber: request.changeNumber, selection: selection('d1') });
+  assert.equal(request.status, 'authorized');
+});
+
 test('a coordinator can create a new request without contributing, but a computing owner must receive results', async () => {
   const { service } = fixture();
   await assert.rejects(service.create({ accountId: 'coordinator', input: { ...input, workflowVersion: 2 } }),
