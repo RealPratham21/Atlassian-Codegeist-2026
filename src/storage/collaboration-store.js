@@ -37,7 +37,7 @@ export function createCollaborationStore({ kvs }) {
       // PSI envelopes and the state transition commit together. A losing
       // concurrent invocation cannot leave a message from the wrong session.
       for (const message of messages) transaction = transaction.set(message.key, message.value, undefined,
-        { ttl: { unit: 'HOURS', value: 1 } });
+        { ttl: { unit: 'DAYS', value: 8 } });
       for (const key of deletes) transaction = transaction.delete(key);
       try {
         await transaction.execute();

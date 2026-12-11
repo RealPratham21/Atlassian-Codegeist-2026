@@ -6,17 +6,15 @@ import { useBackend } from './api.js';
 import { ErrorView, LoadingView } from './components.jsx';
 import { ApprovalsView, RequestsView } from './collaboration.jsx';
 import { displayDate, requestCounts, requestModel } from './request-model.js';
+import { FindingPanel } from './finding-panel.jsx';
 
-function Findings({ records, actorId, onOpen }) {
+function Findings({ records, actorId, onOpen, onChanged }) {
   const findings = records.filter((record) => record.recipientAccountIds.includes(actorId) && record.execution?.status === 'completed' && record.execution.result);
   return <Stack space="space.150"><Heading size="medium">Findings</Heading>
     {findings.length === 0 && <Text>No completed findings are authorized for your account.</Text>}
     {findings.map((record) => <Stack key={record.id} space="space.100">
       <Heading size="small">{record.title}</Heading>
-      <Lozenge appearance="success">{requestModel(record, actorId).outcome}</Lozenge>
-      <Text>{record.purpose}</Text>
-      <Text>Completed {displayDate(record.execution.completedAt)}</Text>
-      {record.originIssueKey && <Link href={`/browse/${record.originIssueKey}`}>Open work item {record.originIssueKey}</Link>}
+      <FindingPanel record={record} actorId={actorId} onChanged={onChanged} />
       <Button onClick={() => onOpen(record.id)}>View request</Button>
     </Stack>)}
   </Stack>;
@@ -56,6 +54,12 @@ function Overview({ context, requests, onOpen, onNew }) {
     {recent.length === 0 && <Text>No requests yet. Start from a work item or create a standalone request.</Text>}
     {recent.map((record) => <Button key={record.id} onClick={() => onOpen(record.id)}>
       {record.title} · {requestModel(record, user.accountId).status}</Button>)}
+    <Heading size="small">Recent findings</Heading>
+    {requests.filter((record) => requestModel(record, user.accountId).outcome).slice(0, 3)
+      .map((record) => <Button key={record.id} onClick={() => onOpen(record.id)}>
+        {record.title} · {requestModel(record, user.accountId).outcome}</Button>)}
+    {!requests.some((record) => requestModel(record, user.accountId).outcome) &&
+      <Text>No findings disclosed to you yet.</Text>}
     {!teams.available && <SectionMessage appearance="warning" title="Team relationships unavailable">
       <Text>Team suggestions are unavailable. Named participants can still collaborate.</Text>
     </SectionMessage>}
@@ -89,7 +93,7 @@ function Workspace() {
         onDatasets={() => setTab(2)} focusId={focusId} /></TabPanel>
       <TabPanel><Frame resource="dataset-manager" /></TabPanel>
       <TabPanel><ApprovalsView records={requests.data || []} actorId={data.user.accountId} onOpen={openRequest} /></TabPanel>
-      <TabPanel><Findings records={requests.data || []} actorId={data.user.accountId} onOpen={openRequest} /></TabPanel>
+      <TabPanel><Findings records={requests.data || []} actorId={data.user.accountId} onOpen={openRequest} onChanged={requests.reload} /></TabPanel>
       <TabPanel><Audit records={requests.data || []} onOpen={openRequest} /></TabPanel>
     </Tabs>}
   </Stack>;

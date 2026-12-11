@@ -2,7 +2,9 @@ import { createHash, randomUUID } from 'node:crypto';
 import { validateSupplierContribution } from '../recommendations/supplier-request.js';
 
 const STATES = ['draft', 'awaiting_contributions', 'awaiting_approvals', 'authorized', 'rejected', 'cancelled'];
-const OUTPUTS = ['indicator', 'count'];
+const OUTPUTS = ['indicator', 'count', 'client_references'];
+const OPERATION_OUTPUT = { overlap: 'indicator', cardinality: 'count',
+  matched_references: 'client_references' };
 const NORMALIZATIONS = ['identifier-v1', 'exact-v1'];
 const MAX_ACTIVITY = 100;
 const executionKeys = (record) => record.execution?.sessionId
@@ -113,12 +115,21 @@ function publicRecord(record, actor) {
   if (copy.execution?.result && !record.recipientAccountIds.includes(actor)) {
     delete copy.execution.result;
   }
+  if (copy.evidence?.result && !record.recipientAccountIds.includes(actor)) delete copy.evidence.result;
+  if (!record.recipientAccountIds.includes(actor) && !record.reviewerAccountIds.includes(actor)) {
+    copy.reviewDecisions = (copy.reviewDecisions || []).map(({ version, decision, at }) =>
+      ({ version, decision, at }));
+    delete copy.reviewLinks;
+  }
   if (copy.execution && ![record.protocol?.clientAccountId, record.protocol?.serverAccountId].includes(actor)) {
     delete copy.execution.clientSize;
   }
   // Only the initiator sees the Jira origin. Other participants receive an
   // approved collaboration summary, never the issue title or description.
-  if (actor !== record.initiatorAccountId) copy.originIssueKey = null;
+  if (actor !== record.initiatorAccountId) {
+    copy.originIssueKey = null;
+    if (copy.evidence) copy.evidence.originIssueKey = null;
+  }
   return copy;
 }
 
@@ -194,6 +205,11 @@ export function createCollaborationService({ store, datasets, jira, graph, creat
     if (!version.availableFields.includes(comparisonField) || !version.comparisonFields.includes(comparisonField)) {
       throw new Error('Select the registered comparison field.');
     }
+    if (record.operation === 'matched_references' &&
+        (version.referenceField || (version.type === 'supplier_banking' ? 'supplier_reference'
+          : version.type === 'employee_payroll' ? 'employee_reference' : null)) === comparisonField) {
+      throw new Error('A record reference cannot be the comparison identifier.');
+    }
     const normalization = selection.normalization || version.normalization || 'identifier-v1';
     if (!NORMALIZATIONS.includes(normalization) || normalization !== (version.normalization || 'identifier-v1')) {
       throw new Error('Use the dataset version’s registered normalization.');
@@ -213,13 +229,10 @@ export function createCollaborationService({ store, datasets, jira, graph, creat
       const reviewers = ids(input.reviewerAccountIds || []);
       const resultRecipients = ids(input.recipientAccountIds || []);
       const operation = input.operation;
-      if (!['overlap', 'cardinality'].includes(operation)) throw new Error('Select a verification operation.');
-      const permittedOutput = input.permittedOutput || (operation === 'overlap' ? 'indicator' : 'count');
-      if (!OUTPUTS.includes(permittedOutput) || (operation === 'overlap') !== (permittedOutput === 'indicator')) {
+      if (!OPERATION_OUTPUT[operation]) throw new Error('Select a verification operation.');
+      const permittedOutput = input.permittedOutput || OPERATION_OUTPUT[operation];
+      if (!OUTPUTS.includes(permittedOutput) || permittedOutput !== OPERATION_OUTPUT[operation]) {
         throw new Error('The permitted output must match the operation.');
-      }
-      if (template?.templateId === 'supplier-employee-conflict-v1' && operation !== 'overlap') {
-        throw new Error('Supplier screening permits an overlap indicator only.');
       }
       if (!resultRecipients.length) throw new Error('Select at least one authorized result recipient.');
       const profiles = await resolveUsers([...owners, ...reviewers, ...resultRecipients]);
@@ -239,7 +252,9 @@ export function createCollaborationService({ store, datasets, jira, graph, creat
       const protocol = workflowVersion === 2 ? {
         name: 'openmined-psi-cardinality-v1', clientAccountId,
         serverAccountId: owners.find((id) => id !== clientAccountId),
-        disclosure: 'Computing owner learns the exact intersection count and responding set size. Responding owner learns the computing set size.',
+        disclosure: operation === 'matched_references'
+          ? 'Computing owner learns matching positions in their own dataset, the exact count and responding set size. Responding owner learns computing set size. No responding-owner rows are revealed.'
+          : 'Computing owner learns the exact intersection count and responding set size. Responding owner learns the computing set size.',
       } : null;
       const record = { id: createId(), changeNumber: 1, revision: 1,
         title: text(input.title || defaults.title || '', 120, true),
@@ -288,6 +303,7 @@ export function createCollaborationService({ store, datasets, jira, graph, creat
     async revise({ accountId, id, expectedChangeNumber, input }) {
       const previous = await load(id, accountId); requireInitiator(previous, accountId); requireOpen(previous);
       requireFresh(previous, expectedChangeNumber);
+      if (previous.execution?.status === 'completed') throw new Error('Completed evidence is immutable. Create a new verification request.');
       if (previous.execution && ['awaiting_client_request', 'awaiting_server_response', 'awaiting_client_result'].includes(previous.execution.status) &&
           Date.now() < Date.parse(previous.execution.expiresAt)) throw new Error('End the active computation before revising its scope.');
       const reviewers = ids(input.reviewerAccountIds || previous.reviewerAccountIds);
@@ -298,11 +314,8 @@ export function createCollaborationService({ store, datasets, jira, graph, creat
       const profiles = await resolveUsers([...ownerIds, ...reviewers, ...resultRecipients]);
       const operation = input.operation || previous.operation;
       const permittedOutput = input.permittedOutput || previous.disclosure.permittedOutput;
-      if (!['overlap', 'cardinality'].includes(operation) || (operation === 'overlap') !== (permittedOutput === 'indicator')) {
+      if (!OPERATION_OUTPUT[operation] || permittedOutput !== OPERATION_OUTPUT[operation]) {
         throw new Error('The output must match the operation.');
-      }
-      if (previous.templateId === 'supplier-employee-conflict-v1' && operation !== 'overlap') {
-        throw new Error('Supplier screening permits an overlap indicator only.');
       }
       const changed = { participantProfiles: { ...previous.participantProfiles,
         ...Object.fromEntries(profiles.map((user) => [user.accountId, user.displayName])) },
@@ -316,7 +329,9 @@ export function createCollaborationService({ store, datasets, jira, graph, creat
             if (!clientAccountId) throw new Error('A contributing owner must be a result recipient.');
             return { name: 'openmined-psi-cardinality-v1', clientAccountId,
               serverAccountId: ownerIds.find((id) => id !== clientAccountId),
-              disclosure: 'Computing owner learns the exact intersection count and responding set size. Responding owner learns the computing set size.' }; })()
+              disclosure: operation === 'matched_references'
+                ? 'Computing owner learns matching positions in their own dataset, the exact count and responding set size. Responding owner learns computing set size. No responding-owner rows are revealed.'
+                : 'Computing owner learns the exact intersection count and responding set size. Responding owner learns the computing set size.' }; })()
           : previous.protocol && resultRecipients.includes(previous.protocol.clientAccountId)
             ? previous.protocol : null,
         execution: null,
@@ -414,8 +429,65 @@ export function createCollaborationService({ store, datasets, jira, graph, creat
     async cancel({ accountId, id, expectedChangeNumber }) {
       const previous = await load(id, accountId); requireInitiator(previous, accountId); requireOpen(previous);
       requireFresh(previous, expectedChangeNumber);
+      if (previous.execution?.status === 'completed') throw new Error('Completed evidence cannot be cancelled.');
       const updated = bump(previous, accountId, 'cancelled', { status: 'cancelled', execution: null });
       await persist(previous, updated, executionKeys(previous)); return present(updated, accountId);
+    },
+    async recordDecision({ accountId, id, expectedChangeNumber, decision, note }) {
+      const previous = await load(id, accountId); requireFresh(previous, expectedChangeNumber);
+      if (previous.execution?.status !== 'completed' || !previous.evidence ||
+          ![...previous.reviewerAccountIds, ...previous.recipientAccountIds].includes(accountId)) {
+        throw new Error('A completed verification and authorized reviewer are required.');
+      }
+      if (!['investigate', 'needs_information', 'reviewed_no_action'].includes(decision)) {
+        throw new Error('Select a review decision.');
+      }
+      const decisionNote = text(note || '', 1000, false);
+      const entry = { version: (previous.reviewDecisions?.length || 0) + 1, decision,
+        note: decisionNote, actorAccountId: accountId, at: now() };
+      const updated = bump(previous, accountId, 'review_decision_recorded', {
+        reviewDecisions: [...(previous.reviewDecisions || []), entry] });
+      await persist(previous, updated); return present(updated, accountId);
+    },
+    async publishSummary({ accountId, id, expectedChangeNumber }) {
+      const previous = await load(id, accountId); requireFresh(previous, expectedChangeNumber);
+      if (previous.initiatorAccountId !== accountId || !previous.originIssueKey ||
+          previous.execution?.status !== 'completed') throw new Error('Only the originator can publish a completed verification to its source issue.');
+      if (previous.jiraPublication?.status === 'published') return present(previous, accountId);
+      if (previous.jiraPublication?.status === 'pending' &&
+          Date.now() - Date.parse(previous.jiraPublication.at) < 5 * 60 * 1000) {
+        throw new Error('Publication is already in progress. Check again shortly.');
+      }
+      // Reserve the one permitted publication before the Jira side effect.
+      // A stale reservation can be retried; Jira is searched for the unique
+      // marker before a second comment is ever created.
+      const reserved = bump(previous, accountId, 'jira_publication_requested', {
+        jiraPublication: { status: 'pending', at: now() } });
+      await persist(previous, reserved);
+      const commentId = await jira.publishSafeVerification(previous.originIssueKey, `PM-${previous.id}`);
+      const latest = await store.get(id);
+      const published = bump(latest, accountId, 'jira_summary_published', {
+        jiraPublication: { status: 'published', commentId, at: now() } });
+      await persist(latest, published);
+      return present(published, accountId);
+    },
+    async linkReviewIssue({ accountId, id, expectedChangeNumber, issueKey }) {
+      const previous = await load(id, accountId); requireFresh(previous, expectedChangeNumber);
+      if (previous.execution?.status !== 'completed' || !previous.evidence ||
+          ![...previous.reviewerAccountIds, ...previous.recipientAccountIds].includes(accountId)) {
+        throw new Error('A completed finding and authorized reviewer are required.');
+      }
+      if (previous.reviewLinks?.some((item) => item.issueKey === issueKey)) return present(previous, accountId);
+      const issue = await jira.getIssue(issueKey);
+      // A security level is the minimum visible evidence that this is an
+      // explicitly restricted destination. We store only the link inside
+      // Private Match; no finding is copied to the Jira work item.
+      if (!issue.fields?.security?.id) throw new Error('Choose a Jira work item with an issue security level.');
+      const link = { issueKey: issue.key, securityLevelId: issue.fields.security.id,
+        actorAccountId: accountId, at: now() };
+      const updated = bump(previous, accountId, 'restricted_review_linked', {
+        reviewLinks: [...(previous.reviewLinks || []), link] });
+      await persist(previous, updated); return present(updated, accountId);
     },
     async setProtocol({ accountId, id, expectedChangeNumber, clientAccountId }) {
       const previous = await load(id, accountId); requireInitiator(previous, accountId);

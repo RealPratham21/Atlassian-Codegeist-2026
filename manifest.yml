@@ -58,6 +58,7 @@ permissions:
       - unsafe-eval
   scopes:
     - read:jira-work
+    - write:jira-work
     - read:jira-user
     - read:content-details:confluence
     - read:page:confluence

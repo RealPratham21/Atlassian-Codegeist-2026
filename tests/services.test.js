@@ -34,6 +34,23 @@ test('Jira uses the invoking user and returns issue fields without bypassing per
   await assert.rejects(jira.context({ accountId: 'emma', issueKey: 'FIN-1' }), /identities differ/);
 });
 
+test('safe Jira publication uses asUser and finds an existing marker before writing twice', async () => {
+  let comments = []; let writes = 0; let asUserCalls = 0;
+  const api = { asUser: () => { asUserCalls += 1; return { requestJira: async (path, options) => {
+    if (options?.method === 'POST') {
+      writes += 1; comments = [{ id: '42', body: JSON.parse(options.body).body }];
+      return response(201, { id: '42' });
+    }
+    return response(200, { comments, total: comments.length });
+  } }; } };
+  const jira = createJiraService({ api, route });
+  assert.equal(await jira.publishSafeVerification('FIN-1', 'PM-unique'), '42');
+  assert.equal(await jira.publishSafeVerification('FIN-1', 'PM-unique'), '42');
+  assert.equal(writes, 1);
+  assert.equal(asUserCalls, 3);
+  assert.doesNotMatch(JSON.stringify(comments[0].body), /overlap|bank|employee/i);
+});
+
 test('Confluence discovers NTOPS pages then retrieves body and version as the user', async () => {
   const paths = [];
   const api = { asUser: () => ({ requestConfluence: async (path) => {
