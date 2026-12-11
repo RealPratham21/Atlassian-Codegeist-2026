@@ -153,7 +153,8 @@ function Contribution({ record, actorId, onChanged, onDatasets }) {
   useEffect(() => {
     if (owner) invoke('collaborationMyDatasets').then((items) => setDatasets(items.filter((item) => item.status === 'active'))).catch(() => setDatasets([]));
   }, [owner?.accountId]);
-  if (!owner || owner.approval || !['awaiting_contributions', 'awaiting_approvals'].includes(record.status)) return null;
+  if (!owner || (owner.confirmed ?? Boolean(owner.approval)) ||
+      !['awaiting_contributions', 'awaiting_approvals'].includes(record.status)) return null;
   if (record.workflowVersion === 2 && owner.contribution && !showPicker) {
     const prior = owner.contribution;
     return <Stack space="space.100">
@@ -272,6 +273,10 @@ export function RequestDetails({ record, actorId, onChanged, onDatasets, compact
     <Inline space="space.100"><Heading size="small">{record.title}</Heading><Lozenge>{model.status}</Lozenge></Inline>
     <Text>{record.summary}</Text>
     <Text>Data owners: {model.names.join(' and ')}</Text>
+    {['awaiting_contributions', 'awaiting_approvals'].includes(record.status) &&
+      record.contributors.map((item) => <Text key={item.accountId}>
+        {labelFor(record, item.accountId)}: {(item.confirmed ?? Boolean(item.approval))
+          ? 'Confirmed' : 'Needs to confirm participation'}</Text>)}
     {model.origin && <Text>Work item: {model.origin}</Text>}
     {model.outcome && <SectionMessage appearance="success" title={model.outcome}>
       <Text>Verification complete. This result is visible only to authorized recipients.</Text>
@@ -291,15 +296,17 @@ export function RequestDetails({ record, actorId, onChanged, onDatasets, compact
     </Stack>}
     {record.status === 'draft' && isInitiator && <Button appearance="primary" isDisabled={action.busy}
       onClick={() => action.run('collaborationInvite', { id: record.id, expectedChangeNumber: record.changeNumber })}>Share request</Button>}
-    {owner && !model.completed && !model.closed && record.status !== 'draft' && !owner.approval &&
+    {owner && !model.completed && !model.closed && record.status !== 'draft' &&
+      !(owner.confirmed ?? Boolean(owner.approval)) &&
       (record.workflowVersion === 2 || !owner.contribution) &&
       <Contribution key={`${record.id}-${record.revision}`} record={record} actorId={actorId}
         onChanged={onChanged} onDatasets={onDatasets} />}
-    {record.workflowVersion !== 2 && owner && record.status === 'awaiting_approvals' && !owner.approval &&
+    {record.workflowVersion !== 2 && owner && record.status === 'awaiting_approvals' &&
+      !(owner.confirmed ?? Boolean(owner.approval)) &&
       <Button appearance="primary" isDisabled={action.busy} onClick={() => action.run('collaborationApprove', {
         id: record.id, expectedChangeNumber: record.changeNumber, expectedRevision: record.revision,
         expectedDigest: record.scopeDigest })}>Approve this scope</Button>}
-    {owner && !model.completed && !model.closed && !owner.approval && record.status !== 'draft' &&
+    {owner && !model.completed && !model.closed && !(owner.confirmed ?? Boolean(owner.approval)) && record.status !== 'draft' &&
       <Button appearance="danger" isDisabled={action.busy} onClick={() => action.run('collaborationReject',
         { id: record.id, expectedChangeNumber: record.changeNumber })}>Decline participation</Button>}
     {isInitiator && !model.completed && !model.closed && <>

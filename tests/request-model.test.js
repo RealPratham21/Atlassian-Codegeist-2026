@@ -19,3 +19,11 @@ test('pending actions and completed results are derived consistently from author
   assert.deepEqual(requestCounts([base, completed], 'emma'),
     { total: 2, pending: 1, ongoing: 1, completed: 1 });
 });
+
+test('stale approval objects still leave the owner a confirmation action', () => {
+  const stale = { ...base, workflowVersion: 2,
+    contributors: [{ ...base.contributors[0], confirmed: false },
+      { ...base.contributors[1], confirmed: true, contribution: {}, approval: {} }] };
+  assert.equal(requestModel(stale, 'daniel').action, 'Confirm and participate');
+  assert.equal(requestModel(stale, 'emma').action, null);
+});

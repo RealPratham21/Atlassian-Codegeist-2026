@@ -24,7 +24,7 @@ export function isActiveVerification(record, accountId) {
 
 export function participationStage(record, accountId) {
   if (!['awaiting_contributions', 'awaiting_approvals'].includes(record.status)) return null;
-  const pending = record.contributors.filter((item) => !item.approval);
+  const pending = record.contributors.filter((item) => !(item.confirmed ?? Boolean(item.approval)));
   if (pending.some((item) => item.accountId === accountId)) {
     return 'Your confirmation is needed in Verification Requests';
   }

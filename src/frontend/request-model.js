@@ -4,9 +4,9 @@ export function requestModel(record, actorId) {
   const owner = record.contributors.find((item) => item.accountId === actorId);
   const completed = record.execution?.status === 'completed';
   const closed = ['cancelled', 'rejected'].includes(record.status);
-  const needsContribution = !closed && !completed && owner && !owner.approval;
+  const needsContribution = !closed && !completed && owner && !(owner.confirmed ?? Boolean(owner.approval));
   const needsLegacyApproval = !closed && !completed && owner && record.workflowVersion !== 2 &&
-    record.status === 'awaiting_approvals' && owner.contribution && !owner.approval;
+    record.status === 'awaiting_approvals' && owner.contribution && !(owner.confirmed ?? Boolean(owner.approval));
   const action = record.status === 'draft' && record.initiatorAccountId === actorId ? 'Share request'
     : needsLegacyApproval ? 'Review and approve'
       : needsContribution ? 'Confirm and participate' : null;
