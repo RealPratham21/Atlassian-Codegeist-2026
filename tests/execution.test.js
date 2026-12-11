@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import PSI from '@openmined/psi.js';
 import { createCollaborationService } from '../src/services/collaboration.js';
 import { createExecutionService } from '../src/services/execution.js';
-import { commitmentFor, executionValues, parseTable, prepareDataset, toHex, verifySnapshot } from '../static/hello-world/src/dataset-utils.mjs';
+import { commitmentFor, executionSelection, executionValues, parseTable, prepareDataset, toHex, verifySnapshot } from '../static/hello-world/src/dataset-utils.mjs';
 
 const id = '11111111-1111-4111-8111-111111111111';
 const encode = (bytes) => Buffer.from(bytes).toString('base64');
@@ -33,7 +33,7 @@ function fixture(operation = 'overlap') {
   saved = { id, changeNumber: 1, revision: 3, status: 'authorized', operation,
     title: 'Screen bank IDs', purpose: 'Authorized test', summary: 'Authorized test', initiatorAccountId: 'daniel',
     reviewerAccountIds: [], recipientAccountIds: ['daniel', 'sarah'], disclosure: {
-      permittedOutput: operation === 'overlap' ? 'indicator' : 'count', restrictions: [] }, policies: [],
+      permittedOutput: operation === 'overlap' ? 'indicator' : operation === 'cardinality' ? 'count' : 'client_references', restrictions: [] }, policies: [],
     protocol: { name: 'openmined-psi-cardinality-v1', clientAccountId: 'daniel', serverAccountId: 'emma',
       disclosure: 'Client learns exact count; server learns client size.' },
     contributors: ['daniel', 'emma'].map((accountId) => ({ accountId, requirement: { concept: 'Bank ID' },
@@ -49,7 +49,8 @@ function fixture(operation = 'overlap') {
   let time = Date.parse('2026-12-10T00:00:00.000Z');
   const execution = createExecutionService({ store, datasets, scopeDigest: collaboration.scopeDigest,
     now: () => time, createId: () => '22222222-2222-4222-8222-222222222222' });
-  return { execution, store, messages, versions, get saved() { return structuredClone(saved); }, advance(ms) { time += ms; } };
+  return { execution, collaboration, store, messages, versions,
+    get saved() { return structuredClone(saved); }, advance(ms) { time += ms; } };
 }
 
 test('two separate PSI roles exchange bounded messages and disclose only an overlap indicator', async () => {
@@ -84,6 +85,8 @@ test('two separate PSI roles exchange bounded messages and disclose only an over
   await env.execution.complete({ accountId: 'daniel', id, sessionId: session.sessionId,
     expectedChangeNumber: 4, result: { overlap: true } });
   assert.deepEqual(env.saved.execution.result, { overlap: true });
+  assert.equal(env.saved.evidence.revision, 3);
+  assert.deepEqual(env.saved.evidence.result, { overlap: true });
   assert.equal((await env.execution.inbox({ accountId: 'emma', id })).execution.result, undefined);
   assert.equal((await env.execution.inbox({ accountId: 'daniel', id })).execution.result.overlap, true);
   assert.equal(env.messages.size, 0);
@@ -101,11 +104,42 @@ test('stale revision, archived version, expired session, malformed envelope and 
   const session = await env.execution.start({ accountId: 'daniel', id, expectedChangeNumber: 1 });
   await assert.rejects(env.execution.submitRequest({ accountId: 'daniel', id, sessionId: session.sessionId,
     expectedChangeNumber: 2, clientSize: 1, request: 'RAW-ID' }), /Invalid or oversized/);
-  env.advance(31 * 60 * 1000);
+  env.advance(7 * 24 * 60 * 60 * 1000 + 1);
   assert.equal((await env.execution.inbox({ accountId: 'daniel', id })).execution.status, 'expired');
   const retry = await env.execution.start({ accountId: 'daniel', id, expectedChangeNumber: 2 });
   await env.execution.fail({ accountId: 'daniel', id, sessionId: retry.sessionId, expectedChangeNumber: 3 });
   await assert.rejects(env.execution.start({ accountId: 'daniel', id, expectedChangeNumber: 4 }), /Retry limit/);
+});
+
+test('revealing PSI positions map only to approved computing-owner references and preserve evidence', async () => {
+  const env = fixture('matched_references');
+  const psi = await PSI();
+  const client = psi.client.createWithNewKey(true);
+  const server = psi.server.createWithNewKey(true);
+  const session = await env.execution.start({ accountId: 'daniel', id, expectedChangeNumber: 1 });
+  await env.execution.submitRequest({ accountId: 'daniel', id, sessionId: session.sessionId,
+    expectedChangeNumber: 2, clientSize: 2,
+    request: encode(client.createRequest(['AAA', 'BBB']).serializeBinary()) });
+  const serverInbox = await env.execution.inbox({ accountId: 'emma', id });
+  const setup = server.createSetupMessage(0.000001, 2, ['BBB', 'CCC'], psi.dataStructure.Raw);
+  const response = server.processRequest(psi.request.deserializeBinary(decode(serverInbox.request)));
+  await env.execution.submitResponse({ accountId: 'emma', id, sessionId: session.sessionId,
+    expectedChangeNumber: 3, setup: encode(setup.serializeBinary()), response: encode(response.serializeBinary()) });
+  const clientInbox = await env.execution.inbox({ accountId: 'daniel', id });
+  const positions = client.getIntersection(psi.serverSetup.deserializeBinary(decode(clientInbox.setup)),
+    psi.response.deserializeBinary(decode(clientInbox.response)));
+  assert.deepEqual(positions, [1]);
+  await env.execution.complete({ accountId: 'daniel', id, sessionId: session.sessionId,
+    expectedChangeNumber: 4, result: { count: positions.length, references: ['OWN-2'] } });
+  assert.deepEqual((await env.collaboration.read({ accountId: 'sarah', id })).evidence.result,
+    { count: 1, references: ['OWN-2'] });
+  assert.equal((await env.collaboration.read({ accountId: 'emma', id })).evidence.result, undefined);
+  const original = env.saved.evidence;
+  await env.collaboration.recordDecision({ accountId: 'sarah', id, expectedChangeNumber: 5,
+    decision: 'investigate', note: 'Check with reviewer.' });
+  assert.deepEqual(env.saved.evidence, original);
+  assert.equal(env.saved.reviewDecisions[0].version, 1);
+  client.delete(); server.delete();
 });
 
 test('exact registered snapshot and request filter determine local PSI values', async () => {
@@ -125,6 +159,8 @@ test('exact registered snapshot and request filter determine local PSI values', 
     recordFilter: { field: 'supplier_reference', operator: 'equals', value: 'VND-042' } };
   assert.equal(await verifySnapshot(bytes, version, recovery), true);
   assert.deepEqual(await executionValues(bytes, version, recovery, contribution), ['00123']);
+  const selection = await executionSelection(bytes, version, recovery, contribution);
+  assert.deepEqual(selection.referencesByValue.get('00123'), ['VND-042']);
   await assert.rejects(executionValues(new TextEncoder().encode(csv + '\n'), version, recovery, contribution), /does not match/);
   await assert.rejects(executionValues(bytes, version, { ...recovery, secret: toHex(new Uint8Array(32).fill(8)) }, contribution), /does not match/);
 });

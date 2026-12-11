@@ -6,6 +6,7 @@ import { ErrorView, LoadingView } from './components.jsx';
 import { Diagnostics } from './diagnostics.jsx';
 import { RequestForm } from './collaboration.jsx';
 import { requestModel } from './request-model.js';
+import { findingModel } from './finding-model.js';
 
 export function IssuePanel() {
   const { data, error, loading, reload } = useBackend('issuePanelContext');
@@ -69,8 +70,8 @@ export function IssuePanel() {
         return <Stack key={record.id} space="space.100">
           <Heading size="small">{record.title}</Heading>
           <Text>{model.status} · {model.names.join(' and ')}</Text>
-          {model.outcome && <SectionMessage appearance="success" title={model.outcome}>
-            <Text>View the request for authorized details.</Text></SectionMessage>}
+          {model.outcome && <SectionMessage appearance={findingModel(record).appearance} title={model.outcome}>
+            <Text>{findingModel(record).nextAction} Open Private Match for authorized evidence.</Text></SectionMessage>}
           {model.action && <Text>Next: {model.action}</Text>}
           <Button onClick={openWorkspace}>Open in Private Match</Button>
         </Stack>; })}

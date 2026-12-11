@@ -199,7 +199,7 @@ export async function verifySnapshot(fileBytes, version, recovery) {
   return actual === version.commitment;
 }
 
-export async function executionValues(fileBytes, version, recovery, contribution) {
+export async function executionSelection(fileBytes, version, recovery, contribution) {
   // A selected collaboration is bound to one exact registered version. Verify
   // the HMAC over the original bytes before reading any comparison values.
   if (recovery.datasetId !== contribution.datasetId || recovery.version !== contribution.version ||
@@ -219,8 +219,8 @@ export async function executionValues(fileBytes, version, recovery, contribution
   const matches = (row, filter) => !filter || (filter.operator === 'equals' &&
     String(row[filter.field] || '').normalize('NFKC').trim().toLowerCase() ===
     String(filter.value).normalize('NFKC').trim().toLowerCase());
-  const values = new Set();
-  for (const cells of table.rows) {
+  const referencesByValue = new Map();
+  for (const [index, cells] of table.rows.entries()) {
     const row = Object.fromEntries(Object.entries(version.schema).map(([field, header]) =>
       [field, String(cells[table.headers.indexOf(header)] || '')]));
     const base = version.type === 'supplier_banking'
@@ -230,8 +230,24 @@ export async function executionValues(fileBytes, version, recovery, contribution
         : matches(row, version.recordFilter);
     if (!base || !matches(row, contribution.recordFilter)) continue;
     const value = normalized(row[contribution.comparisonField]);
-    if (value) values.add(value);
+    if (value) {
+      // The PSI input is a deduplicated, sorted set. Keep a local index from
+      // that exact ordering to all selected row references; it never leaves
+      // this browser unless a matched-reference scope was approved.
+      const referenceField = version.referenceField || (version.type === 'supplier_banking'
+        ? 'supplier_reference' : version.type === 'employee_payroll' ? 'employee_reference' : null);
+      const reference = referenceField ? String(row[referenceField] || '').normalize('NFKC').trim().toUpperCase()
+        : `row-${index + 2}`;
+      const refs = referencesByValue.get(value) || [];
+      refs.push(reference);
+      referencesByValue.set(value, refs);
+    }
   }
-  if (values.size < 1 || values.size > 1000) throw new Error('The selected comparison must contain 1 to 1,000 distinct values.');
-  return [...values].sort();
+  if (referencesByValue.size < 1 || referencesByValue.size > 1000) throw new Error('The selected comparison must contain 1 to 1,000 distinct values.');
+  const values = [...referencesByValue.keys()].sort();
+  return { values, referencesByValue };
+}
+
+export async function executionValues(fileBytes, version, recovery, contribution) {
+  return (await executionSelection(fileBytes, version, recovery, contribution)).values;
 }
