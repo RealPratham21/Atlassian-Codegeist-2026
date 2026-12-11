@@ -19,8 +19,12 @@ function useAction(onSuccess) {
     setState({ busy: true, message: '', error: false });
     try {
       const result = await invoke(name, payload);
-      setState({ busy: false, message: 'Saved. Review the current request state below.', error: false });
-      onSuccess?.(result);
+      await onSuccess?.(result);
+      const confirmations = result?.contributors?.filter((item) => item.confirmed).length;
+      const message = name === 'collaborationContribute' && Number.isInteger(confirmations)
+        ? `Participation confirmed. ${confirmations} of 2 data owners confirmed.`
+        : 'Saved. The request view is up to date.';
+      setState({ busy: false, message, error: false });
       return result;
     } catch (error) {
       setState({ busy: false, message: error.message || String(error), error: true });
