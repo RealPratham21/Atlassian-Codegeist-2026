@@ -1,6 +1,6 @@
 import { invoke } from '@forge/bridge';
 import { executionValues } from './dataset-utils.mjs';
-import { nextComputationStep } from './execution-state.mjs';
+import { isActiveVerification, nextComputationStep, participationStage } from './execution-state.mjs';
 import { deleteSessionKey, readSessionKey, readSnapshot, saveSessionKey, vaultUnlocked } from './vault.mjs';
 
 const area = document.getElementById('execution-list');
@@ -115,20 +115,23 @@ async function refresh() {
   if (!state.accountId) state.accountId = (await invoke('executionIdentity')).accountId;
   const [records, datasets] = await Promise.all([invoke('collaborationList'), invoke('collaborationMyDatasets')]);
   area.replaceChildren();
-  const relevant = records.filter((record) => record.protocol && record.contributors.some((item) => item.accountId === state.accountId));
+  const relevant = records.filter((record) => isActiveVerification(record, state.accountId));
   if (!relevant.length) area.append(element('p', 'No private verifications need this account right now.'));
   let next = null;
   for (const record of relevant) {
     const card = element('section', ''); card.className = 'card';
     card.append(element('h3', record.title));
+    // Several requests may share a title, especially after a cancelled trial.
+    // The short ID lets owners tell the active requests apart in this queue.
+    card.append(element('p', `Request ${record.id.slice(0, 8)}`));
     const role = record.protocol.clientAccountId === state.accountId ? 'computing owner' : 'responding owner';
     const phase = record.execution?.status?.startsWith('awaiting_') &&
       Date.now() >= Date.parse(record.execution.expiresAt) ? 'expired' : (record.execution?.status || 'not started');
     const stage = record.execution?.status === 'completed' ? 'Completed'
-      : record.status !== 'authorized' ? 'Waiting for participation'
+      : participationStage(record, state.accountId) || (record.status !== 'authorized' ? 'Waiting for request authorization'
         : phase === 'awaiting_server_response' ? role === 'responding owner' ? 'Your browser is processing' : 'Waiting for the responding owner'
           : phase === 'awaiting_client_result' ? role === 'computing owner' ? 'Your browser is finishing' : 'Waiting for the computing owner'
-            : 'Ready to verify';
+            : record.readyForComputation ? 'Ready to verify' : 'Waiting for the approved dataset versions');
     card.append(element('p', `${stage} · ${role}`));
     if (record.execution?.status === 'completed') {
       card.append(element('p', record.execution.result
@@ -153,13 +156,19 @@ async function refresh() {
   // resume after navigation or the other owner reconnects without user steps.
   if (next && state.blockedStep !== next.key) {
     state.busy = true;
+    report('Working locally…');
     try { await next.action(); state.blockedStep = null; }
     catch (error) { state.blockedStep = next.key; report(error?.message || 'Private step failed.', true); }
     finally { state.busy = false; setTimeout(() => refresh().catch(() => {}), 0); }
   }
   } finally { state.loading = false; }
 }
-document.getElementById('execution-refresh').onclick = () => runAction(refresh);
+// Checking status must not hold the computation lock: refresh itself chooses
+// and runs the next local PSI step. Locking here made Check now a no-op.
+document.getElementById('execution-refresh').onclick = () => {
+  state.blockedStep = null;
+  refresh().catch((error) => report(error?.message || 'Could not refresh verification.', true));
+};
 window.addEventListener('private-match-vault-unlocked', () => { state.blockedStep = null; refresh().catch(() => {}); });
 window.addEventListener('private-match-snapshot-restored', () => { state.blockedStep = null; refresh().catch(() => {}); });
 setInterval(() => { if (!state.busy) refresh().catch((error) => report(error?.message || 'Could not refresh verification.', true)); }, 5000);
