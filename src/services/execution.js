@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { consentScopeDigest, contributionDigest } from './collaboration.js';
+import { hasConsent } from './collaboration.js';
 
 const SESSION_MS = 30 * 60 * 1000;
 const MAX_MESSAGE = 180_000;
@@ -37,9 +37,7 @@ export function createExecutionService({ store, datasets, scopeDigest, createId 
     // New requests authorize the immutable shared scope at participation.
     // Legacy requests retain their revision-bound approval rule unchanged.
     const approved = record.workflowVersion === 2
-      ? record.contributors.every((item) => item.contribution && item.approval &&
-          item.approval.scopeDigest === consentScopeDigest(record) &&
-          item.approval.contributionDigest === contributionDigest(item.contribution))
+      ? record.contributors.every((item) => hasConsent(record, item))
       : record.contributors.every((item) => item.approval?.revision === record.revision &&
           item.approval.scopeDigest === digest);
     if (!approved) throw new Error('The approved scope changed.');
