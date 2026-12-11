@@ -3,6 +3,7 @@ import { Button, DynamicTable, Heading, Inline, Link, Lozenge, SectionMessage, S
   TextArea, Textfield, UserPicker } from '@forge/react';
 import { invoke } from '@forge/bridge';
 import { displayDate, requestModel } from './request-model.js';
+import { FindingPanel } from './finding-panel.jsx';
 
 const personId = (value) => value?.id || value?.accountId || null;
 const personIds = (value) => (Array.isArray(value) ? value : value ? [value] : []).map(personId).filter(Boolean);
@@ -80,7 +81,7 @@ export function RequestForm({ issue = false, proposal = null, actorId, onCreated
   }
   async function create() {
     const input = { workflowVersion: 2, title, purpose, summary, operation,
-      permittedOutput: operation === 'overlap' ? 'indicator' : 'count',
+      permittedOutput: operation === 'overlap' ? 'indicator' : operation === 'cardinality' ? 'count' : 'client_references',
       ownerAccountIds: [personId(ownerA), personId(ownerB)],
       reviewerAccountIds: personIds(reviewers), recipientAccountIds: personIds(recipients),
       requirements: [{ concept: conceptA }, { concept: conceptB }],
@@ -100,7 +101,9 @@ export function RequestForm({ issue = false, proposal = null, actorId, onCreated
     <Text>Collaboration summary shared with invitees (do not include restricted issue details)</Text>
     <TextArea value={summary} onChange={(event) => setSummary(event.target.value)} />
     <Text>Operation</Text><Select options={[{ label: 'Overlap: yes/no', value: 'overlap' },
-      { label: 'Intersection count', value: 'cardinality' }]} value={{ label: operation === 'overlap' ? 'Overlap: yes/no' : 'Intersection count', value: operation }}
+      { label: 'Intersection count', value: 'cardinality' },
+      { label: 'Computing owner’s matched record references', value: 'matched_references' }]}
+      value={{ label: operation === 'overlap' ? 'Overlap: yes/no' : operation === 'cardinality' ? 'Intersection count' : 'Matched references', value: operation }}
       onChange={(option) => setOperation(valueOf(option))} />
     <Text>First data owner</Text><UserPicker onChange={setOwnerA} />
     <Text>First comparison requirement</Text><Textfield value={conceptA} onChange={(event) => setConceptA(event.target.value)} />
@@ -132,7 +135,7 @@ export function RequestForm({ issue = false, proposal = null, actorId, onCreated
         <Button onClick={findUsers}>Search users</Button></Inline>
       {suggestions.users.map((user) => <Text key={user.accountId}>{user.displayName}</Text>)}
     </Stack>}
-    <Text>The computing owner learns the exact intersection count and responding set size. The responding owner learns the computing set size. Only the permitted result is shared with recipients.</Text>
+    <Text>The computing owner learns the exact intersection count and responding set size. For matched references, they also learn their own matching rows. The responding owner learns the computing set size. Named recipients receive only the selected output.</Text>
     {selfIncomplete && <Text>Complete your dataset selection or clear it before creating the request.</Text>}
     <Button appearance="primary" isDisabled={action.busy || selfIncomplete} onClick={create}>Create request</Button>
     {action.busy && <Spinner />}
@@ -232,7 +235,8 @@ function Revise({ record, onChanged }) {
     <Text>Title</Text><Textfield value={title} onChange={(event) => setTitle(event.target.value)} />
     <Text>Purpose</Text><TextArea value={purpose} onChange={(event) => setPurpose(event.target.value)} />
     <Text>Shared summary</Text><TextArea value={summary} onChange={(event) => setSummary(event.target.value)} />
-    <Text>Operation</Text><Select options={[{ label: 'Overlap', value: 'overlap' }, { label: 'Intersection count', value: 'cardinality' }]}
+    <Text>Operation</Text><Select options={[{ label: 'Overlap', value: 'overlap' }, { label: 'Intersection count', value: 'cardinality' },
+      { label: 'Computing owner’s matched record references', value: 'matched_references' }]}
       onChange={(option) => setOperation(valueOf(option))} />
     {record.status === 'draft' && <>
       <Text>First owner (currently {labelFor(record, record.contributors[0].accountId)})</Text>
@@ -250,7 +254,7 @@ function Revise({ record, onChanged }) {
     <TextArea value={restrictions} onChange={(event) => setRestrictions(event.target.value)} />
     <Button isDisabled={action.busy} onClick={() => action.run('collaborationRevise', {
       id: record.id, expectedChangeNumber: record.changeNumber,
-      input: { title, purpose, summary, operation, permittedOutput: operation === 'overlap' ? 'indicator' : 'count',
+      input: { title, purpose, summary, operation, permittedOutput: operation === 'overlap' ? 'indicator' : operation === 'cardinality' ? 'count' : 'client_references',
         requirements: [{ concept: conceptA }, { concept: conceptB }],
         restrictions: restrictions.split(';').map((item) => item.trim()).filter(Boolean),
         ...(record.status === 'draft' && (ownerA || ownerB) ? { ownerAccountIds: [personId(ownerA) || record.contributors[0].accountId,
@@ -282,15 +286,14 @@ export function RequestDetails({ record, actorId, onChanged, onDatasets, compact
         {labelFor(record, item.accountId)}: {(item.confirmed ?? Boolean(item.approval))
           ? 'Confirmed' : 'Needs to confirm participation'}</Text>)}
     {model.origin && <Text>Work item: {model.origin}</Text>}
-    {model.outcome && <SectionMessage appearance="success" title={model.outcome}>
-      <Text>Verification complete. This result is visible only to authorized recipients.</Text>
-    </SectionMessage>}
+    {model.completed && <FindingPanel record={record} actorId={actorId} onChanged={onChanged} />}
     {!model.completed && !model.closed && record.status === 'authorized' &&
       <Text>Private verification is in progress. Each owner’s browser must be open with its local vault unlocked. Processing resumes when they reconnect.</Text>}
     {!compact && <Button onClick={() => setShowScope(!showScope)}>{showScope ? 'Hide scope and policies' : 'Review scope and policies'}</Button>}
     {showScope && <Stack space="space.100">
       <Text>Purpose: {record.purpose}</Text>
-      <Text>Result: {record.operation === 'overlap' ? 'Overlap indicator' : 'Intersection count'}</Text>
+      <Text>Result: {record.operation === 'overlap' ? 'Overlap indicator' : record.operation === 'cardinality'
+        ? 'Intersection count' : 'Computing owner’s matched record references'}</Text>
       <Text>Recipients: {record.recipientAccountIds.map((id) => labelFor(record, id)).join(', ')}</Text>
       {record.contributors.map((item) => <Text key={item.accountId}>{labelFor(record, item.accountId)}: {item.requirement.concept}
         {item.contribution ? ` · version ${item.contribution.version} · ${item.contribution.comparisonField}` : ' · dataset pending'}</Text>)}
@@ -366,7 +369,7 @@ export function RequestsView({ records, actorId, onChanged, onDatasets, focusId 
 
 export function ApprovalsView({ records, actorId, onOpen }) {
   const pending = records.map((record) => ({ record, model: requestModel(record, actorId) }))
-    .filter(({ model }) => model.pending);
+    .filter(({ model }) => model.decisionPending);
   return <Stack space="space.200">
     <Heading size="medium">Your actions</Heading>
     {pending.length === 0 && <Text>You are up to date. No participation decisions are waiting for you.</Text>}

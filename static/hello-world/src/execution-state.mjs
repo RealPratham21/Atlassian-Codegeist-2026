@@ -9,6 +9,7 @@ export function nextComputationStep(record, accountId, unlocked, now = Date.now(
   const execution = record.execution;
   const expired = execution?.status?.startsWith('awaiting_') && now >= Date.parse(execution.expiresAt);
   if (client && (!execution || ['failed', 'expired'].includes(execution.status) || expired)) return 'begin';
+  if (client && execution?.status === 'awaiting_client_request' && !expired) return 'submit';
   if (server && execution?.status === 'awaiting_server_response' && !expired) return 'respond';
   if (client && execution?.status === 'awaiting_client_result' && !expired) return 'finish';
   return null;

@@ -12,6 +12,7 @@ test('browser orchestration advances only for the owner whose local step is due'
   assert.equal(nextComputationStep(record, 'emma', true, now), null);
   assert.equal(nextComputationStep(record, 'daniel', false, now), null);
   assert.equal(nextComputationStep({ ...record, execution: session('awaiting_server_response') }, 'emma', true, now), 'respond');
+  assert.equal(nextComputationStep({ ...record, execution: session('awaiting_client_request') }, 'daniel', true, now), 'submit');
   assert.equal(nextComputationStep({ ...record, execution: session('awaiting_client_result') }, 'daniel', true, now), 'finish');
   assert.equal(nextComputationStep({ ...record, execution: session('completed') }, 'daniel', true, now), null);
   assert.equal(nextComputationStep({ ...record, execution: session('awaiting_server_response') }, 'daniel', true,

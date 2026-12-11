@@ -20,7 +20,7 @@ export function createJiraService({ api, route }) {
       throw new Error('Enter a Jira issue key, such as FIN-1.');
     }
     const response = await api.asUser().requestJira(
-      route`/rest/api/3/issue/${issueKey}?fields=summary,description,status,labels,project,assignee,reporter,issuelinks`
+      route`/rest/api/3/issue/${issueKey}?fields=summary,description,status,labels,project,assignee,reporter,issuelinks,security`
     );
     requireOk(response, 'Jira issue');
     return response.json();
@@ -94,5 +94,38 @@ export function createJiraService({ api, route }) {
     return { accessible: true, httpStatus: response.status };
   }
 
-  return { getCurrentUser, getIssue, getUser, searchUsers, context, accessProbe };
+  async function findComment(issueKey, marker) {
+    // Search a bounded issue history before writing. This recovers safely
+    // when Jira accepted the comment but the Forge function lost its reply.
+    for (let startAt = 0; startAt < 1000; startAt += 100) {
+      const response = await api.asUser().requestJira(
+        route`/rest/api/3/issue/${issueKey}/comment?startAt=${startAt}&maxResults=100`);
+      requireOk(response, 'Jira comments');
+      const page = await response.json();
+      const found = (page.comments || []).find((comment) => JSON.stringify(comment.body || {}).includes(marker));
+      if (found) return found.id;
+      if (startAt + (page.comments || []).length >= page.total) return null;
+    }
+    throw new Error('Too many issue comments to verify idempotency safely.');
+  }
+
+  async function publishSafeVerification(issueKey, marker) {
+    const existing = await findComment(issueKey, marker);
+    if (existing) return existing;
+    // This comment intentionally contains no outcome, matched reference,
+    // participant identity or dataset detail. A JSM public comment is safe.
+    const body = { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [
+      { type: 'text', text: 'Private Match verification completed. Authorized reviewers can inspect the finding and evidence in Private Match.' },
+      { type: 'text', text: ` Reference: ${marker}` },
+    ] }] };
+    const response = await api.asUser().requestJira(route`/rest/api/3/issue/${issueKey}/comment`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ body }),
+    });
+    requireOk(response, 'Publish Jira summary');
+    return (await response.json()).id;
+  }
+
+  return { getCurrentUser, getIssue, getUser, searchUsers, context, accessProbe,
+    publishSafeVerification };
 }

@@ -1,3 +1,5 @@
+import { findingModel } from './finding-model.js';
+
 // A single presentation model keeps the workspace and issue panel aligned.
 // The record remains authoritative; these labels never grant access.
 export function requestModel(record, actorId) {
@@ -7,18 +9,24 @@ export function requestModel(record, actorId) {
   const needsContribution = !closed && !completed && owner && !(owner.confirmed ?? Boolean(owner.approval));
   const needsLegacyApproval = !closed && !completed && owner && record.workflowVersion !== 2 &&
     record.status === 'awaiting_approvals' && owner.contribution && !(owner.confirmed ?? Boolean(owner.approval));
-  const action = record.status === 'draft' && record.initiatorAccountId === actorId ? 'Share request'
+  const decisionAction = record.status === 'draft' && record.initiatorAccountId === actorId ? 'Share request'
     : needsLegacyApproval ? 'Review and approve'
       : needsContribution ? 'Confirm and participate' : null;
-  const outcome = completed && record.execution.result
-    ? record.operation === 'overlap'
-      ? record.execution.result.overlap ? 'Overlap detected' : 'No overlap detected'
-      : `${record.execution.result.count} matching identifiers`
-    : null;
+  let action = decisionAction;
+  const outcome = completed ? findingModel(record)?.outcome ?? null : null;
+  const execution = record.execution;
+  const phase = execution?.status;
+  const nextOwner = phase === 'awaiting_server_response' ? record.protocol?.serverAccountId
+    : phase === 'awaiting_client_result' || phase === 'awaiting_client_request'
+      ? record.protocol?.clientAccountId : !execution ? record.protocol?.clientAccountId : null;
+  if (!action && record.status === 'authorized' && !completed && nextOwner === actorId) {
+    action = 'Open Datasets and unlock your local vault';
+  }
   let status = 'Waiting for participants';
   if (record.status === 'draft') status = 'Draft';
   if (record.status === 'awaiting_approvals') status = 'Waiting for approvals';
-  if (record.status === 'authorized') status = 'Verification in progress';
+  if (record.status === 'authorized') status = nextOwner
+    ? `Waiting for ${record.participantProfiles?.[nextOwner] || 'data owner'}` : 'Verification in progress';
   if (record.execution?.status === 'failed' || record.execution?.status === 'expired') status = 'Action required';
   if (completed) status = 'Completed';
   if (closed) status = record.status === 'cancelled' ? 'Cancelled' : 'Declined';
@@ -26,7 +34,7 @@ export function requestModel(record, actorId) {
   const names = record.contributors.map((item) => record.participantProfiles?.[item.accountId] || 'Data owner');
   return { id: record.id, title: record.title, status, action, outcome, names,
     origin: record.originIssueKey, purpose: record.purpose, updatedAt: record.updatedAt,
-    completed, pending: Boolean(action), closed };
+    completed, pending: Boolean(action), decisionPending: Boolean(decisionAction), closed };
 }
 
 export function requestCounts(records, actorId) {
