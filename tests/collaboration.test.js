@@ -6,16 +6,27 @@ import { createCollaborationResolvers } from '../src/backend/collaboration.js';
 import { supplierRequestDefaults } from '../src/recommendations/supplier-request.js';
 import { commitmentFor, genericSchema, newSecret, parseTable, prepareDataset, toHex, verifySnapshot } from '../static/hello-world/src/dataset-utils.mjs';
 
-function fixture() {
+// Forge storage returns JSON values rather than the original in-memory
+// objects. Reordering object fields reproduces a valid serialization round
+// trip, which consent digests must survive.
+function reordered(value) {
+  if (Array.isArray(value)) return value.map(reordered);
+  if (value && typeof value === 'object') return Object.fromEntries(
+    Object.entries(value).sort(([a], [b]) => a.localeCompare(b))
+      .map(([key, item]) => [key, reordered(item)]));
+  return value;
+}
+
+function fixture({ reorderStoredKeys = false } = {}) {
   const records = new Map();
   const datasets = new Map();
   let sequence = 0;
   const store = {
     async get(id) { return structuredClone(records.get(id) || null); },
-    async create(record) { records.set(record.id, structuredClone(record)); },
+    async create(record) { records.set(record.id, reorderStoredKeys ? reordered(record) : structuredClone(record)); },
     async update(previous, updated) {
       if (records.get(previous.id)?.changeNumber !== previous.changeNumber) throw new Error('Request changed.');
-      records.set(updated.id, structuredClone(updated));
+      records.set(updated.id, reorderStoredKeys ? reordered(updated) : structuredClone(updated));
     },
     async idsFor(accountId) {
       return [...records.values()].filter((record) => record.initiatorAccountId === accountId ||
@@ -134,6 +145,30 @@ test('new workflow confirms an initiator contribution at creation and authorizes
   assert.equal(request.contributors.every((item) => item.approval === null), true);
 });
 
+test('owner confirmations survive a JSON storage round trip with reordered fields', async () => {
+  const { service, store, datasets, addDataset } = fixture({ reorderStoredKeys: true });
+  addDataset('d1', 'daniel'); addDataset('d2', 'emma');
+  const selection = (datasetId) => ({ datasetId, version: 1, comparisonField: 'code', normalization: 'exact-v1' });
+  let request = await service.create({ accountId: 'daniel', input: { ...input, workflowVersion: 2,
+    recipientAccountIds: ['daniel'], selfSelection: selection('d1') } });
+  request = await service.read({ accountId: 'daniel', id: request.id });
+  assert.equal(request.contributors[0].confirmed, true);
+  request = await service.contribute({ accountId: 'emma', id: request.id,
+    expectedChangeNumber: request.changeNumber, selection: selection('d2') });
+  request = await service.read({ accountId: 'daniel', id: request.id });
+  assert.equal(request.status, 'authorized');
+  assert.equal(request.contributors.every((item) => item.confirmed), true);
+  const execution = createExecutionService({ store, datasets: { inspectVersion: async ({ accountId, id, version }) => {
+    const dataset = datasets.get(id);
+    if (!dataset || dataset.ownerAccountId !== accountId || dataset.status !== 'active') throw new Error('Unavailable.');
+    return { dataset, version: dataset.versions.find((item) => item.version === version) };
+  } }, scopeDigest: service.scopeDigest });
+  const session = await execution.start({ accountId: 'daniel', id: request.id,
+    expectedChangeNumber: request.changeNumber });
+  assert.equal(session.status, 'awaiting_client_request');
+  assert.equal(session.scopeDigest, service.scopeDigest(await store.get(request.id)));
+});
+
 test('pending requests reconcile valid decisions and expose stale decisions for reconfirmation', async () => {
   const { service, store, addDataset } = fixture();
   addDataset('d1', 'daniel'); addDataset('d2', 'emma');
@@ -150,7 +185,7 @@ test('pending requests reconcile valid decisions and expose stale decisions for 
 
   const current = await store.get(request.id);
   const stale = structuredClone(current);
-  stale.status = 'awaiting_contributions';
+  stale.status = 'authorized';
   stale.changeNumber += 1;
   stale.contributors[0].approval.scopeDigest = 'stale';
   await store.update(current, stale);

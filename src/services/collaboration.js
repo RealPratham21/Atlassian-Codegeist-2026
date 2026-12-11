@@ -44,30 +44,47 @@ function scope(record) {
     })), reviewerAccountIds: record.reviewerAccountIds, recipientAccountIds: record.recipientAccountIds,
     disclosure: record.disclosure, policies: record.policies, protocol: record.protocol || null };
 }
-function scopeDigest(record) {
-  return createHash('sha256').update(JSON.stringify(scope(record))).digest('hex');
+// Forge storage may return JSON object keys in a different order. Hashing raw
+// JSON.stringify output made a saved owner decision appear invalid on the
+// next read. Sort object keys recursively while keeping array order intact.
+function canonical(value) {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value && typeof value === 'object') return Object.fromEntries(Object.keys(value).sort()
+    .filter((key) => value[key] !== undefined).map((key) => [key, canonical(value[key])]));
+  return value;
 }
-export function consentScopeDigest(record) {
+const hash = (value, stable = true) => createHash('sha256')
+  .update(JSON.stringify(stable ? canonical(value) : value)).digest('hex');
+function scopeDigest(record) {
+  // Existing legacy approvals keep their original digest format. New workflow
+  // requests use the order-independent format for every later PSI transition.
+  return hash(scope(record), record.workflowVersion === 2);
+}
+function consentScope(record) {
   // Phase 6.5 consent binds the immutable shared scope. Contributions are
   // deliberately excluded: the first owner can consent before the second
   // owner selects a dataset without invalidating the first decision.
-  const value = { purpose: record.purpose, operation: record.operation,
+  return { purpose: record.purpose, operation: record.operation,
     summary: record.summary, contributors: record.contributors.map((item) => ({
       accountId: item.accountId, requirement: item.requirement,
     })), reviewerAccountIds: record.reviewerAccountIds,
     recipientAccountIds: record.recipientAccountIds, disclosure: record.disclosure,
     policies: record.policies, protocol: record.protocol };
-  return createHash('sha256').update(JSON.stringify(value)).digest('hex');
 }
-export const contributionDigest = (contribution) => createHash('sha256')
-  .update(JSON.stringify(contribution)).digest('hex');
-function hasConsent(record, item) {
-  return Boolean(item.contribution && item.approval && item.approval.accountId === item.accountId &&
-    (record.workflowVersion === 2
-      ? item.approval.scopeDigest === consentScopeDigest(record) &&
-        item.approval.contributionDigest === contributionDigest(item.contribution)
-      : item.approval.revision === record.revision &&
-        item.approval.scopeDigest === scopeDigest(record)));
+export function consentScopeDigest(record) { return hash(consentScope(record)); }
+export const contributionDigest = (contribution) => hash(contribution);
+export function hasConsent(record, item) {
+  // Unversioned decisions were created before canonical hashing. Preserve
+  // those that still validate in their original field order. Decisions that
+  // cannot be verified require the owner to confirm the exact scope again.
+  if (!item.contribution || !item.approval || item.approval.accountId !== item.accountId) return false;
+  if (record.workflowVersion !== 2) return item.approval.revision === record.revision &&
+    item.approval.scopeDigest === scopeDigest(record);
+  if (item.approval.scopeDigest === consentScopeDigest(record) &&
+      item.approval.contributionDigest === contributionDigest(item.contribution)) return true;
+  return !item.approval.digestVersion &&
+    item.approval.scopeDigest === hash(consentScope(record), false) &&
+    item.approval.contributionDigest === hash(item.contribution, false);
 }
 function requireAccess(record, actor) {
   if (!record || !visibleAccounts(record).includes(actor)) throw new Error('Resource unavailable.');
@@ -108,14 +125,20 @@ function publicRecord(record, actor) {
 export function createCollaborationService({ store, datasets, jira, graph, createId = randomUUID,
   now = () => new Date().toISOString() }) {
   async function present(record, actor) {
-    // An earlier write may have retained the pending label after both valid
-    // owner decisions. Reconcile only when both decisions still bind the
-    // current scope and exact contributions. Concurrent readers reload the
-    // winner rather than turning a harmless race into a broken request page.
-    if (record.workflowVersion === 2 && record.status === 'awaiting_contributions' &&
-        record.contributors.every((item) => hasConsent(record, item))) {
-      const updated = bump(record, 'system', 'authorization_reconciled', { status: 'authorized' });
-      try { await persist(record, updated); record = updated; }
+    // Keep the stored status aligned with the validated decisions. Earlier
+    // order-dependent digests can leave a request pending after both owners
+    // confirmed, or label a request authorized when a decision no longer
+    // validates. A completed finding remains historical and is not rewritten.
+    const bothConfirmed = record.contributors.every((item) => hasConsent(record, item));
+    const shouldAuthorize = record.workflowVersion === 2 &&
+      record.status === 'awaiting_contributions' && bothConfirmed;
+    const shouldReconfirm = record.workflowVersion === 2 && record.status === 'authorized' &&
+      !bothConfirmed && record.execution?.status !== 'completed';
+    if (shouldAuthorize || shouldReconfirm) {
+      const updated = bump(record, 'system', shouldAuthorize ? 'authorization_reconciled' : 'authorization_invalidated',
+        { status: shouldAuthorize ? 'authorized' : 'awaiting_contributions',
+          ...(shouldReconfirm ? { execution: null } : {}) });
+      try { await persist(record, updated, shouldReconfirm ? executionKeys(record) : []); record = updated; }
       catch (error) {
         if (!/Request changed/.test(error.message || '')) throw error;
         record = await store.get(record.id);
@@ -242,7 +265,7 @@ export function createCollaborationService({ store, datasets, jira, graph, creat
         if (position < 0) throw new Error('Only a selected data owner can contribute during creation.');
         const contribution = await checkedContribution(record, position, accountId, input.selfSelection);
         record.contributors[position] = { ...record.contributors[position], contribution,
-          approval: { accountId, scopeDigest: consentScopeDigest(record),
+          approval: { accountId, digestVersion: 2, scopeDigest: consentScopeDigest(record),
             contributionDigest: contributionDigest(contribution), at: timestamp } };
         record.activity.push({ actorAccountId: accountId, type: 'participated', at: timestamp, revision: 1 });
       }
@@ -332,7 +355,7 @@ export function createCollaborationService({ store, datasets, jira, graph, creat
         if (other.contribution && other.contribution.normalization !== contribution.normalization) {
           throw new Error('The selected datasets use incompatible normalization.');
         }
-        const approval = { accountId, scopeDigest: consentScopeDigest(previous),
+        const approval = { accountId, digestVersion: 2, scopeDigest: consentScopeDigest(previous),
           contributionDigest: contributionDigest(contribution), at: now() };
         const contributors = previous.contributors.map((entry, index) => index === position
           ? { ...entry, contribution, approval } : entry);
