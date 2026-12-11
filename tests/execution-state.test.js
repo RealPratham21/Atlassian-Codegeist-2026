@@ -28,4 +28,7 @@ test('closed requests stay out of the active queue and pending owners are identi
   assert.equal(isActiveVerification({ ...pending, status: 'rejected' }, 'emma'), false);
   assert.equal(participationStage(pending, 'daniel'), 'Waiting for Emma Wilson to confirm in Verification Requests');
   assert.equal(participationStage(pending, 'emma'), 'Your confirmation is needed in Verification Requests');
+  const stale = { ...pending, contributors: [{ accountId: 'daniel', approval: {}, confirmed: false },
+    { accountId: 'emma', approval: {}, confirmed: true }] };
+  assert.equal(participationStage(stale, 'daniel'), 'Your confirmation is needed in Verification Requests');
 });

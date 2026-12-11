@@ -62,7 +62,7 @@ export function consentScopeDigest(record) {
 export const contributionDigest = (contribution) => createHash('sha256')
   .update(JSON.stringify(contribution)).digest('hex');
 function hasConsent(record, item) {
-  return Boolean(item.contribution && item.approval &&
+  return Boolean(item.contribution && item.approval && item.approval.accountId === item.accountId &&
     (record.workflowVersion === 2
       ? item.approval.scopeDigest === consentScopeDigest(record) &&
         item.approval.contributionDigest === contributionDigest(item.contribution)
@@ -88,6 +88,11 @@ function publicRecord(record, actor) {
   const copy = structuredClone(record);
   copy.scopeDigest = scopeDigest(record);
   copy.readyForComputation = false;
+  // An approval object can outlive the exact scope it approved. Expose the
+  // validated decision, so the UI can offer reconfirmation instead of hiding
+  // the owner's action merely because an old object still exists.
+  copy.contributors = copy.contributors.map((item, index) => ({ ...item,
+    confirmed: hasConsent(record, record.contributors[index]) }));
   if (copy.execution?.result && !record.recipientAccountIds.includes(actor)) {
     delete copy.execution.result;
   }
@@ -103,6 +108,20 @@ function publicRecord(record, actor) {
 export function createCollaborationService({ store, datasets, jira, graph, createId = randomUUID,
   now = () => new Date().toISOString() }) {
   async function present(record, actor) {
+    // An earlier write may have retained the pending label after both valid
+    // owner decisions. Reconcile only when both decisions still bind the
+    // current scope and exact contributions. Concurrent readers reload the
+    // winner rather than turning a harmless race into a broken request page.
+    if (record.workflowVersion === 2 && record.status === 'awaiting_contributions' &&
+        record.contributors.every((item) => hasConsent(record, item))) {
+      const updated = bump(record, 'system', 'authorization_reconciled', { status: 'authorized' });
+      try { await persist(record, updated); record = updated; }
+      catch (error) {
+        if (!/Request changed/.test(error.message || '')) throw error;
+        record = await store.get(record.id);
+      }
+    }
+    requireAccess(record, actor);
     const copy = publicRecord(record, actor);
     if (record.status !== 'authorized' || !record.protocol) return copy;
     try {
