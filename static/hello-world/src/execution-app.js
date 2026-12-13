@@ -1,11 +1,12 @@
-import { invoke } from '@forge/bridge';
+import { events, invoke } from '@forge/bridge';
 import { executionSelection } from './dataset-utils.mjs';
 import { isActiveVerification, nextComputationStep, participationStage } from './execution-state.mjs';
-import { deleteSessionKey, readSessionKey, readSnapshot, saveSessionKey, vaultUnlocked } from './vault.mjs';
+import { deleteSessionKey, hasSnapshot, readSessionKey, readSnapshot, saveSessionKey, vaultUnlocked } from './vault.mjs';
 
 const area = document.getElementById('execution-list');
 const status = document.getElementById('execution-status');
-const state = { accountId: null, busy: false, loading: false, blockedStep: null };
+const state = { accountId: null, busy: false, loading: false, blockedStep: null,
+  timer: null, pollDelay: 15000, lastVersion: null, localStates: new Map() };
 const element = (tag, label) => { const item = document.createElement(tag); item.textContent = label; return item; };
 function report(value, error = false) { status.textContent = value; status.className = error ? 'error' : ''; }
 function bytesToBase64(bytes) {
@@ -28,7 +29,7 @@ async function inputFor(record, datasets) {
   const version = dataset?.versions.find((item) => item.version === selection.version);
   if (!version || version.commitment !== selection.commitment) throw new Error('Your approved dataset version is unavailable.');
   const snapshot = await readSnapshot(state.accountId, selection.datasetId, selection.version);
-  if (!snapshot) throw new Error('Restore this exact CSV and recovery JSON once in Dataset details, then refresh sessions.');
+  if (!snapshot) throw new Error('Restore the original CSV and recovery JSON in the local data panel, then check again.');
   return executionSelection(snapshot.bytes, version, snapshot.recovery, selection);
 }
 async function runAction(action) {
@@ -157,22 +158,41 @@ async function fail(record) {
   report('Attempt ended. The computing owner may retry once.');
 }
 
+function queueRefresh(delay) {
+  clearTimeout(state.timer);
+  if (document.visibilityState !== 'visible' || delay === null) return;
+  state.timer = setTimeout(() => refresh().catch((error) => report(error?.message || 'Could not refresh verification.', true)), delay);
+}
+
 async function refresh() {
   if (state.loading) return;
   state.loading = true;
+  let nextDelay = 60000;
+  let advanced = false;
   try {
   if (!state.accountId) state.accountId = (await invoke('executionIdentity')).accountId;
-  const [records, datasets] = await Promise.all([invoke('collaborationList'), invoke('collaborationMyDatasets')]);
+  // This query reads small per-user projections. Dataset metadata and a full
+  // request are fetched only when this owner actually has a private step.
+  const records = await invoke('collaborationSummaries');
   area.replaceChildren();
   const relevant = records.filter((record) => isActiveVerification(record, state.accountId));
   if (!relevant.length) area.append(element('p', 'No private verifications need this account right now.'));
+  const version = relevant.map((record) => `${record.id}:${record.changeNumber}`).join('|');
+  state.pollDelay = version === state.lastVersion ? Math.min(state.pollDelay * 2, 120000) : 15000;
+  state.lastVersion = version;
+  nextDelay = relevant.some((record) => record.status === 'authorized') ? state.pollDelay : null;
   let next = null;
   for (const record of relevant) {
+    const localState = { vaultUnlocked: vaultUnlocked(state.accountId),
+      snapshotAvailable: record.localDataset
+        ? await hasSnapshot(state.accountId, record.localDataset.datasetId, record.localDataset.version) : false };
+    const stateKey = JSON.stringify(localState);
+    if (state.localStates.get(record.id) !== stateKey) {
+      state.localStates.set(record.id, stateKey);
+      events.emit('private-match-local-state', { id: record.id, ...localState }).catch(() => {});
+    }
     const card = element('section', ''); card.className = 'card';
     card.append(element('h3', record.title));
-    // Several requests may share a title, especially after a cancelled trial.
-    // The short ID lets owners tell the active requests apart in this queue.
-    card.append(element('p', `Request ${record.id.slice(0, 8)}`));
     const role = record.protocol.clientAccountId === state.accountId ? 'computing owner' : 'responding owner';
     const phase = record.execution?.status?.startsWith('awaiting_') &&
       Date.now() >= Date.parse(record.execution.expiresAt) ? 'expired' : (record.execution?.status || 'not started');
@@ -180,7 +200,7 @@ async function refresh() {
       : participationStage(record, state.accountId) || (record.status !== 'authorized' ? 'Waiting for request authorization'
         : phase === 'awaiting_server_response' ? role === 'responding owner' ? 'Your browser is processing' : 'Waiting for the responding owner'
           : phase === 'awaiting_client_result' ? role === 'computing owner' ? 'Your browser is finishing' : 'Waiting for the computing owner'
-            : record.readyForComputation ? 'Ready to verify' : 'Waiting for the approved dataset versions');
+            : 'Ready to verify when your local data is available');
     card.append(element('p', `${stage} · ${role}`));
     if (record.execution?.status === 'completed') {
       if (role === 'computing owner') deleteSessionKey(state.accountId, record.execution.sessionId).catch(() => {});
@@ -188,31 +208,45 @@ async function refresh() {
         ? `Result: ${record.operation === 'overlap' ? (record.execution.result.overlap ? 'overlap' : 'no overlap') : record.execution.result.count}`
         : 'Result restricted to named recipients.'));
     }
-    const step = nextComputationStep(record, state.accountId, vaultUnlocked(state.accountId));
+    const step = nextComputationStep({ ...record, readyForComputation: true }, state.accountId, vaultUnlocked(state.accountId));
     if (!state.busy && step) next ||= { key: `${record.id}:${phase}`,
-      action: step === 'begin' ? () => begin(record, datasets)
-        : step === 'submit' ? () => submitPending(record, datasets)
-          : step === 'respond' ? () => respond(record, datasets) : () => finish(record, datasets) };
+      action: async () => {
+        const full = await invoke('collaborationRead', { id: record.id });
+        if (!full.readyForComputation) {
+          report('An approved dataset version is unavailable. Review this request and its dataset.');
+          return false;
+        }
+        if (!nextComputationStep(full, state.accountId, true)) return false;
+        const datasets = await invoke('collaborationMyDatasets');
+        if (step === 'begin') await begin(full, datasets);
+        else if (step === 'submit') await submitPending(full, datasets);
+        else if (step === 'respond') await respond(full, datasets);
+        else await finish(full, datasets);
+        return true;
+      } };
     if (record.status === 'authorized' && !vaultUnlocked(state.accountId))
       card.append(element('p', 'Unlock your local vault above to let this browser continue automatically.'));
     if (record.status === 'authorized' && phase.startsWith('awaiting_') && state.blockedStep === `${record.id}:${phase}`) {
       const retry = element('button', 'Retry this step'); retry.type = 'button';
       retry.onclick = () => { state.blockedStep = null; refresh(); }; card.append(retry);
       const end = element('button', 'Reset stalled attempt'); end.type = 'button';
-      end.onclick = () => runAction(() => fail(record)); card.append(end);
+      end.onclick = () => runAction(async () => fail(await invoke('collaborationRead', { id: record.id }))); card.append(end);
     }
     area.append(card);
   }
-  // Only a mounted, unlocked owner browser can run PSI. Polling lets a tab
-  // resume after navigation or the other owner reconnects without user steps.
+  // Only a mounted, unlocked owner browser can run PSI. Bounded status checks
+  // resume a waiting session without repeatedly reading all request records.
   if (next && state.blockedStep !== next.key) {
     state.busy = true;
     report('Working locally…');
-    try { await next.action(); state.blockedStep = null; }
+    try {
+      advanced = await next.action(); state.blockedStep = null;
+      if (advanced) await events.emit('private-match-request-changed', { id: next.key.split(':')[0] }).catch(() => {});
+    }
     catch (error) { state.blockedStep = next.key; report(error?.message || 'Private step failed.', true); }
-    finally { state.busy = false; setTimeout(() => refresh().catch(() => {}), 0); }
+    finally { state.busy = false; }
   }
-  } finally { state.loading = false; }
+  } finally { state.loading = false; queueRefresh(advanced ? 0 : nextDelay); }
 }
 // Checking status must not hold the computation lock: refresh itself chooses
 // and runs the next local PSI step. Locking here made Check now a no-op.
@@ -222,5 +256,9 @@ document.getElementById('execution-refresh').onclick = () => {
 };
 window.addEventListener('private-match-vault-unlocked', () => { state.blockedStep = null; refresh().catch(() => {}); });
 window.addEventListener('private-match-snapshot-restored', () => { state.blockedStep = null; refresh().catch(() => {}); });
-setInterval(() => { if (!state.busy) refresh().catch((error) => report(error?.message || 'Could not refresh verification.', true)); }, 5000);
+window.addEventListener('focus', () => { if (document.visibilityState === 'visible') refresh().catch(() => {}); });
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') refresh().catch(() => {});
+  else queueRefresh(null);
+});
 refresh().catch((error) => report(error?.message || 'Could not load sessions.', true));

@@ -1,4 +1,4 @@
-import { invoke } from '@forge/bridge';
+import { events, invoke } from '@forge/bridge';
 import { commitmentFor, genericSchema, newSecret, parseTable, prepareDataset, suggestedMapping, toHex, TYPES, verifySnapshot } from './dataset-utils.mjs';
 import { hasSnapshot, saveSnapshot, unlockVault, vaultUnlocked } from './vault.mjs';
 import './style.css';
@@ -186,10 +186,12 @@ async function save(event) {
     downloadRecovery(state.recovery, `private-match-${result.id}-v${result.currentVersion}-recovery.json`);
     await saveSnapshot(state.accountId, result.id, result.currentVersion, state.bytes, state.recovery);
     show('register-panel', false); await refreshList(); await details(result.id);
+    await events.emit('private-match-dataset-changed').catch(() => {});
     report(`Registered version ${result.currentVersion} and saved it in the encrypted local vault. Keep the recovery file and original CSV privately.`);
   } catch (error) {
     if (registered) {
       show('register-panel', false); await refreshList(); await details(registered.id);
+      await events.emit('private-match-dataset-changed').catch(() => {});
       report(`Version ${registered.currentVersion} was registered, but its local vault copy failed: ${failure(error)}. Verify the downloaded recovery file and CSV in Dataset details to restore it.`, true);
     } else { $('save').disabled = false; report(failure(error), true); }
   }
@@ -219,6 +221,7 @@ async function verify() {
       await saveSnapshot(state.accountId, state.target.id, version.version, bytes, { ...recovery, datasetId: state.target.id });
       await refreshList();
       window.dispatchEvent(new Event('private-match-snapshot-restored'));
+      await events.emit('private-match-dataset-changed').catch(() => {});
     }
     reportVerification(`Verified: the CSV and recovery file match registered version ${version.version}.${vaultUnlocked(state.accountId) ? ' Saved to this browser’s encrypted vault.' : ' Unlock the vault and verify again to save it for computation.'}`);
   } catch (error) { reportVerification(failure(error), true); }
@@ -230,6 +233,7 @@ async function archive() {
   try {
     const record = await invoke('datasetArchive', { id: state.target.id });
     await refreshList(); await details(record.id); report('Dataset archived.');
+    await events.emit('private-match-dataset-changed').catch(() => {});
   } catch (error) { report(failure(error), true); }
 }
 

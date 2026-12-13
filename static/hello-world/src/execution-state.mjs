@@ -20,6 +20,7 @@ export function nextComputationStep(record, accountId, unlocked, now = Date.now(
 // an owner can still participate in it.
 export function isActiveVerification(record, accountId) {
   return Boolean(record.protocol && !['draft', 'cancelled', 'rejected'].includes(record.status) &&
+    record.execution?.status !== 'completed' &&
     record.contributors.some((item) => item.accountId === accountId));
 }
 
