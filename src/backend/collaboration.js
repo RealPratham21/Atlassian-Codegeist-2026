@@ -8,9 +8,14 @@ export function createCollaborationResolvers({ collaboration, contextService, da
     expectedChangeNumber: request.payload?.expectedChangeNumber });
   return {
     collaborationList: (request) => collaboration.list({ accountId: actor(request) }),
+    collaborationSummaries: (request) => collaboration.summaries({ accountId: actor(request) }),
     collaborationIssueList: (request) => {
       const { accountId, issueKey } = issueFromResolver(request);
       return collaboration.list({ accountId, issueKey });
+    },
+    collaborationIssueSummaries: (request) => {
+      const { accountId, issueKey } = issueFromResolver(request);
+      return collaboration.summaries({ accountId, issueKey });
     },
     collaborationRead: (request) => collaboration.read({ accountId: actor(request), id: request.payload?.id }),
     collaborationCreate: (request) => collaboration.create({ accountId: actor(request), input: request.payload?.input }),

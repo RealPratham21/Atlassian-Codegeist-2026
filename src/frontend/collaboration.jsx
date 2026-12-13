@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { Button, DynamicTable, Heading, Inline, Link, Lozenge, SectionMessage, Select, Spinner, Stack, Text,
+import { Button, DynamicTable, Frame, Heading, Inline, Link, Lozenge, SectionMessage, Select, Spinner, Stack, Text,
   TextArea, Textfield, UserPicker } from '@forge/react';
-import { invoke } from '@forge/bridge';
+import { events, invoke } from '@forge/bridge';
 import { displayDate, requestModel } from './request-model.js';
 import { FindingPanel } from './finding-panel.jsx';
+import { useRequestDetail } from './api.js';
 
 const personId = (value) => value?.id || value?.accountId || null;
 const personIds = (value) => (Array.isArray(value) ? value : value ? [value] : []).map(personId).filter(Boolean);
@@ -55,11 +56,24 @@ export function RequestForm({ issue = false, proposal = null, actorId, onCreated
   const [selfFilterField, setSelfFilterField] = useState('');
   const [search, setSearch] = useState('');
   const [showSearch, setShowSearch] = useState(false);
+  const [showLocalData, setShowLocalData] = useState(false);
   const [suggestions, setSuggestions] = useState({ users: [], teams: [], graphUsers: [] });
   const action = useAction(onCreated);
 
   useEffect(() => {
-    invoke('collaborationMyDatasets').then((items) => setMyDatasets(items.filter((item) => item.status === 'active'))).catch(() => {});
+    let active = true;
+    let subscription;
+    const load = () => invoke('collaborationMyDatasets').then((items) => {
+      if (!active) return;
+      const available = items.filter((item) => item.status === 'active');
+      setMyDatasets(available);
+      if (!available.length) setShowLocalData(true);
+    }).catch(() => {});
+    load();
+    events.on('private-match-dataset-changed', load).then((value) => {
+      if (active) subscription = value; else value.unsubscribe();
+    }).catch(() => {});
+    return () => { active = false; subscription?.unsubscribe(); };
   }, []);
   const ownPosition = actorId && personId(ownerA) === actorId ? 0 : actorId && personId(ownerB) === actorId ? 1 : -1;
   const selfDataset = myDatasets.find((item) => item.id === selfDatasetId);
@@ -126,7 +140,12 @@ export function RequestForm({ issue = false, proposal = null, actorId, onCreated
         <Select options={options(selfRegisteredVersion.availableFields)}
           onChange={(option) => setSelfFilterField(valueOf(option))} />
       </>}
-      {onDatasets && <Button onClick={onDatasets}>Manage your datasets</Button>}
+      <Button onClick={() => setShowLocalData((value) => !value)}>
+        {showLocalData ? 'Hide local datasets' : 'Register or restore a dataset here'}</Button>
+      {showLocalData && <Frame resource="dataset-manager" />}
+      <Button onClick={() => invoke('collaborationMyDatasets').then((items) =>
+        setMyDatasets(items.filter((item) => item.status === 'active')))}>
+        Refresh dataset choices</Button>
     </Stack>}
     <Button onClick={() => setShowSearch(!showSearch)}>{showSearch ? 'Hide people search' : 'Need help finding a participant?'}</Button>
     {showSearch && <Stack space="space.100">
@@ -147,7 +166,7 @@ function labelFor(record, id) {
   return record.participantProfiles?.[id] || id;
 }
 
-function Contribution({ record, actorId, onChanged, onDatasets }) {
+function Contribution({ record, actorId, onChanged }) {
   const owner = record.contributors.find((item) => item.accountId === actorId);
   const [showPicker, setShowPicker] = useState(false);
   const [datasets, setDatasets] = useState([]);
@@ -156,9 +175,23 @@ function Contribution({ record, actorId, onChanged, onDatasets }) {
   const [field, setField] = useState('');
   const [filterField, setFilterField] = useState('');
   const [filterValue, setFilterValue] = useState('');
+  const [showLocalData, setShowLocalData] = useState(false);
   const action = useAction(onChanged);
   useEffect(() => {
-    if (owner) invoke('collaborationMyDatasets').then((items) => setDatasets(items.filter((item) => item.status === 'active'))).catch(() => setDatasets([]));
+    if (!owner) return undefined;
+    let active = true;
+    let subscription;
+    const load = () => invoke('collaborationMyDatasets').then((items) => {
+      if (!active) return;
+      const available = items.filter((item) => item.status === 'active');
+      setDatasets(available);
+      if (!available.length) setShowLocalData(true);
+    }).catch(() => { if (active) setDatasets([]); });
+    load();
+    events.on('private-match-dataset-changed', load).then((value) => {
+      if (active) subscription = value; else value.unsubscribe();
+    }).catch(() => {});
+    return () => { active = false; subscription?.unsubscribe(); };
   }, [owner?.accountId]);
   if (!owner || (owner.confirmed ?? Boolean(owner.approval)) ||
       !['awaiting_contributions', 'awaiting_approvals'].includes(record.status)) return null;
@@ -211,7 +244,12 @@ function Contribution({ record, actorId, onChanged, onDatasets }) {
         selection: { datasetId, version: versionNumber, comparisonField: field,
           normalization: version.normalization || 'identifier-v1', recordFilter: selectedFilter },
       })}>{record.workflowVersion === 2 ? 'Confirm & Participate' : 'Confirm contribution'}</Button></>}
-    {onDatasets && <Button onClick={onDatasets}>Register or restore a dataset</Button>}
+    <Button onClick={() => setShowLocalData((value) => !value)}>
+      {showLocalData ? 'Hide local datasets' : 'Register or restore a dataset here'}</Button>
+    {showLocalData && <Frame resource="dataset-manager" />}
+    <Button onClick={() => invoke('collaborationMyDatasets').then((items) =>
+      setDatasets(items.filter((item) => item.status === 'active')))}>
+      Refresh dataset choices</Button>
     <Text>This confirms your exact dataset version, comparison field, request scope and protocol disclosure. The browser verifies your local snapshot before computation.</Text>
     <Notice message={action.message} error={action.error} />
   </Stack>;
@@ -269,11 +307,27 @@ function Revise({ record, onChanged }) {
 // The same compact detail view is used wherever a request is opened. Expanded
 // scope and activity are available on demand, rather than repeated in lists.
 export function RequestDetails({ record, actorId, onChanged, onDatasets, compact = false }) {
-  const model = requestModel(record, actorId);
+  const [local, setLocal] = useState({});
+  const model = requestModel(record, actorId, local);
   const [showScope, setShowScope] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const [showControls, setShowControls] = useState(false);
   const [showRevise, setShowRevise] = useState(false);
+  const [showLocalData, setShowLocalData] = useState(record.status === 'authorized' &&
+    record.contributors.some((item) => item.accountId === actorId));
+  useEffect(() => {
+    let active = true;
+    let subscription;
+    events.on('private-match-local-state', (value) => {
+      if (active && value?.id === record.id) setLocal({ vaultUnlocked: value.vaultUnlocked,
+        snapshotAvailable: value.snapshotAvailable });
+    }).then((value) => { if (active) subscription = value; else value.unsubscribe(); }).catch(() => {});
+    return () => { active = false; subscription?.unsubscribe(); };
+  }, [record.id]);
+  useEffect(() => {
+    if (record.status === 'authorized' && record.contributors.some((item) => item.accountId === actorId))
+      setShowLocalData(true);
+  }, [record.status, record.id, actorId]);
   const action = useAction(onChanged);
   const owner = record.contributors.find((item) => item.accountId === actorId);
   const isInitiator = record.initiatorAccountId === actorId;
@@ -281,6 +335,11 @@ export function RequestDetails({ record, actorId, onChanged, onDatasets, compact
     <Inline space="space.100"><Heading size="small">{record.title}</Heading><Lozenge>{model.status}</Lozenge></Inline>
     <Text>{record.summary}</Text>
     <Text>Data owners: {model.names.join(' and ')}</Text>
+    {model.next.kind === 'wait' && !model.closed && !model.completed &&
+      <SectionMessage appearance="information"><Text>{model.next.label}.
+        {record.status === 'authorized' && owner
+          ? ' Keep this request open with your local vault unlocked so your browser can respond when needed.'
+          : ' No action is needed from you now.'}</Text></SectionMessage>}
     {['awaiting_contributions', 'awaiting_approvals'].includes(record.status) &&
       record.contributors.map((item) => <Text key={item.accountId}>
         {labelFor(record, item.accountId)}: {(item.confirmed ?? Boolean(item.approval))
@@ -288,8 +347,8 @@ export function RequestDetails({ record, actorId, onChanged, onDatasets, compact
     {model.origin && <Text>Work item: {model.origin}</Text>}
     {model.completed && <FindingPanel record={record} actorId={actorId} onChanged={onChanged} />}
     {!model.completed && !model.closed && record.status === 'authorized' &&
-      <Text>Private verification is in progress. Each owner’s browser must be open with its local vault unlocked. Processing resumes when they reconnect.</Text>}
-    {!compact && <Button onClick={() => setShowScope(!showScope)}>{showScope ? 'Hide scope and policies' : 'Review scope and policies'}</Button>}
+      <Text>Private verification continues when each owner opens their local data here and unlocks their vault.</Text>}
+    <Button onClick={() => setShowScope(!showScope)}>{showScope ? 'Hide scope and policies' : 'Review scope and policies'}</Button>
     {showScope && <Stack space="space.100">
       <Text>Purpose: {record.purpose}</Text>
       <Text>Result: {record.operation === 'overlap' ? 'Overlap indicator' : record.operation === 'cardinality'
@@ -307,7 +366,13 @@ export function RequestDetails({ record, actorId, onChanged, onDatasets, compact
       !(owner.confirmed ?? Boolean(owner.approval)) &&
       (record.workflowVersion === 2 || !owner.contribution) &&
       <Contribution key={`${record.id}-${record.revision}`} record={record} actorId={actorId}
-        onChanged={onChanged} onDatasets={onDatasets} />}
+        onChanged={onChanged} />}
+    {owner && !model.completed && !model.closed && record.status === 'authorized' && <>
+      <Button appearance={model.next.kind === 'compute' ? 'primary' : 'default'}
+        onClick={() => setShowLocalData((value) => !value)}>
+        {showLocalData ? 'Hide local data' : 'Open local data and continue verification'}</Button>
+      {showLocalData && <Frame resource="dataset-manager" />}
+    </>}
     {record.workflowVersion !== 2 && owner && record.status === 'awaiting_approvals' &&
       !(owner.confirmed ?? Boolean(owner.approval)) &&
       <Button appearance="primary" isDisabled={action.busy} onClick={() => action.run('collaborationApprove', {
@@ -326,7 +391,7 @@ export function RequestDetails({ record, actorId, onChanged, onDatasets, compact
           { id: record.id, expectedChangeNumber: record.changeNumber })}>Cancel request</Button>
       </Stack>}
     </>}
-    {!compact && <Button onClick={() => setShowHistory(!showHistory)}>{showHistory ? 'Hide activity' : 'Show activity'}</Button>}
+    <Button onClick={() => setShowHistory(!showHistory)}>{showHistory ? 'Hide activity' : 'Show activity'}</Button>
     {showHistory && record.activity.map((item, index) => <Text key={index}>
       {displayDate(item.at)} · {labelFor(record, item.actorAccountId)} · {item.type.replaceAll('_', ' ')}</Text>)}
     <Notice message={action.message} error={action.error} />
@@ -343,7 +408,12 @@ export function RequestsView({ records, actorId, onChanged, onDatasets, focusId 
     (filter === 'received' && record.initiatorAccountId !== actorId) ||
     (filter === 'completed' && requestModel(record, actorId).completed) ||
     (filter === 'active' && !requestModel(record, actorId).completed && !requestModel(record, actorId).closed));
-  const selected = records.find((record) => record.id === selectedId);
+  const selected = useRequestDetail(selectedId);
+  useEffect(() => {
+    const summary = records.find((item) => item.id === selectedId);
+    if (summary && selected.data && summary.changeNumber > selected.data.changeNumber) selected.reload();
+  }, [records, selectedId, selected.data?.changeNumber, selected.reload]);
+  async function changed(record) { await Promise.all([selected.reload(record), onChanged?.()]); }
   return <Stack space="space.250">
     <Heading size="medium">Verification requests</Heading>
     <Button appearance="primary" onClick={() => setCreating(!creating)}>{creating ? 'Close form' : 'New request'}</Button>
@@ -361,9 +431,13 @@ export function RequestsView({ records, actorId, onChanged, onDatasets, focusId 
           { key: 'status', content: model.status }, { key: 'owners', content: model.names.join(', ') },
           { key: 'updated', content: displayDate(model.updatedAt) },
         ] }; })} />}
-    {selected && <Stack space="space.150"><Heading size="small">Request details</Heading>
-      <RequestDetails key={`${selected.id}-${selected.changeNumber}`} record={selected} actorId={actorId}
-        onChanged={onChanged} onDatasets={onDatasets} /></Stack>}
+    {selectedId && <Stack space="space.150"><Heading size="small">Request details</Heading>
+      {selected.loading && <Spinner />}
+      {selected.error && <SectionMessage appearance="error"><Text>{selected.error}</Text>
+        <Button onClick={() => selected.reload()}>Retry</Button></SectionMessage>}
+      {selected.data && <RequestDetails key={selected.data.id}
+        record={selected.data} actorId={actorId} onChanged={changed} onDatasets={onDatasets} />}
+    </Stack>}
   </Stack>;
 }
 
