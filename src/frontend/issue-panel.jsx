@@ -1,10 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { Button, Heading, Link, SectionMessage, Spinner, Stack, Text } from '@forge/react';
 import { invoke, router } from '@forge/bridge';
-import { useBackend } from './api.js';
+import { useBackend, useRefreshOnAppEvent, useRefreshOnFocus, useRequestDetail, useVisiblePolling } from './api.js';
 import { ErrorView, LoadingView } from './components.jsx';
 import { Diagnostics } from './diagnostics.jsx';
-import { RequestForm } from './collaboration.jsx';
+import { RequestDetails, RequestForm } from './collaboration.jsx';
 import { requestModel } from './request-model.js';
 import { findingModel } from './finding-model.js';
 
@@ -15,9 +15,19 @@ export function IssuePanel() {
   const [analysis, setAnalysis] = useState({ loading: false, result: null, error: null });
   const [reviewOpen, setReviewOpen] = useState(false);
   const [creationMode, setCreationMode] = useState(null);
-  const requests = useBackend('collaborationIssueList');
-  useEffect(() => { const timer = setInterval(() => requests.reload(true), 10000);
-    return () => clearInterval(timer); }, [requests.reload]);
+  const [selectedId, setSelectedId] = useState(null);
+  const requests = useBackend('collaborationIssueSummaries');
+  const selected = useRequestDetail(selectedId);
+  useEffect(() => {
+    const summary = (requests.data || []).find((item) => item.id === selectedId);
+    if (summary && selected.data && summary.changeNumber > selected.data.changeNumber) selected.reload();
+  }, [requests.data, selectedId, selected.data?.changeNumber, selected.reload]);
+  useRefreshOnFocus(requests.reload);
+  useRefreshOnAppEvent('private-match-request-changed', requests.reload);
+  useVisiblePolling(requests.reload, (requests.data || []).some((record) =>
+    record.status !== 'draft' && !requestModel(record, data?.identity?.accountId).closed &&
+    !requestModel(record, data?.identity?.accountId).completed));
+  async function changed(record) { await Promise.all([selected.reload(record), requests.reload(true)]); }
 
   async function analyze() {
     setReviewOpen(false);
@@ -61,8 +71,9 @@ export function IssuePanel() {
       {creationMode && <RequestForm key={creationMode} issue
         actorId={data.identity.accountId}
         proposal={creationMode === 'proposal' ? analysis.result?.recommendation?.proposal : null}
-        onCreated={() => { setCreationMode(null); requests.reload(); }} />}
+        onCreated={(record) => { setCreationMode(null); setSelectedId(record.id); requests.reload(true); }} />}
       <Heading size="small">Verification requests</Heading>
+      <Button onClick={() => requests.reload(true)}>Refresh requests</Button>
       {requests.loading && <Spinner />}
       {requests.error && <SectionMessage appearance="warning"><Text>{requests.error}</Text></SectionMessage>}
       {(requests.data || []).length === 0 && !requests.loading && <Text>No requests visible to your account yet.</Text>}
@@ -73,8 +84,15 @@ export function IssuePanel() {
           {model.outcome && <SectionMessage appearance={findingModel(record).appearance} title={model.outcome}>
             <Text>{findingModel(record).nextAction} Open Private Match for authorized evidence.</Text></SectionMessage>}
           {model.action && <Text>Next: {model.action}</Text>}
-          <Button onClick={openWorkspace}>Open in Private Match</Button>
+          <Button onClick={() => setSelectedId(record.id)}>{selectedId === record.id ? 'Request open below' : 'Open request here'}</Button>
         </Stack>; })}
+      {selectedId && <Stack space="space.150">
+        {selected.loading && <Spinner />}
+        {selected.error && <SectionMessage appearance="error"><Text>{selected.error}</Text>
+          <Button onClick={() => selected.reload()}>Retry</Button></SectionMessage>}
+        {selected.data && <RequestDetails key={selected.data.id}
+          record={selected.data} actorId={data.identity.accountId} onChanged={changed} compact />}
+      </Stack>}
       <Button onClick={openWorkspace}>Open Private Match workspace</Button>
       {navigationError && <SectionMessage appearance="error"><Text>{navigationError}</Text></SectionMessage>}
       {data.diagnosticsEnabled && <Button onClick={() => setShowDiagnostics((shown) => !shown)}>

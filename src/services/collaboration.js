@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { validateSupplierContribution } from '../recommendations/supplier-request.js';
+import { requestSummary } from './request-summary.js';
 
 const STATES = ['draft', 'awaiting_contributions', 'awaiting_approvals', 'authorized', 'rejected', 'cancelled'];
 const OUTPUTS = ['indicator', 'count', 'client_references'];
@@ -292,6 +293,22 @@ export function createCollaborationService({ store, datasets, jira, graph, creat
       return Promise.all(records.filter((record) => record && visibleAccounts(record).includes(accountId) &&
         (!issueKey || record.originIssueKey === issueKey))
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).map((record) => present(record, accountId)));
+    },
+    async summaries({ accountId, issueKey = null }) {
+      // Older installations have membership entries with an ID only. Read
+      // those records once until their next mutation writes a projection.
+      // Every current entry can be listed with one narrow KVS query page.
+      if (!store.summariesFor) return (await this.list({ accountId, issueKey }))
+        .map((record) => requestSummary(record, accountId));
+      const entries = await store.summariesFor(accountId);
+      const summaries = await Promise.all(entries.map(async (entry) => {
+        if (entry.summary) return entry.summary;
+        const record = await store.get(entry.id);
+        if (!record || !visibleAccounts(record).includes(accountId)) return null;
+        return requestSummary(await present(record, accountId), accountId);
+      }));
+      return summaries.filter((item) => item && (!issueKey || item.originIssueKey === issueKey))
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
     },
     async read({ accountId, id }) { return present(await load(id, accountId), accountId); },
     async invite({ accountId, id, expectedChangeNumber }) {

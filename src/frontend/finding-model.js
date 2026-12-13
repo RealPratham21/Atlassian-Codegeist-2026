@@ -8,7 +8,7 @@ export function findingModel(record) {
     ? result.overlap ? 'Overlap detected' : 'No overlap detected'
     : record.operation === 'cardinality'
       ? `${result.count} matching identifiers`
-      : `${result.count} matching identifiers; ${result.references.length} own-side record references`;
+      : `${result.count} matching identifiers; ${result.references?.length ?? result.referenceCount ?? 0} own-side record references`;
   const positive = record.operation === 'overlap' ? result.overlap : result.count > 0;
   const supplier = record.templateId === 'supplier-employee-conflict-v1';
   return { outcome, appearance: supplier && positive ? 'warning' : 'information',

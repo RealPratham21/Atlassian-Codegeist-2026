@@ -67,7 +67,7 @@ export function FindingPanel({ record, actorId, onChanged }) {
     <Button onClick={() => setShowEvidence(!showEvidence)}>{showEvidence ? 'Hide evidence' : 'View evidence'}</Button>
     {showEvidence && evidence && <Stack space="space.100">
       <Heading size="small">Verification evidence · version {evidence.version}</Heading>
-      <Text>Request {evidence.requestId} · scope revision {evidence.revision}</Text>
+      <Text>Scope revision {evidence.revision}</Text>
       <Text>Purpose: {evidence.purpose}</Text>
       <Text>Operation: {evidence.operation} · output: {evidence.disclosure.permittedOutput}</Text>
       <Text>Authorized recipients: {evidence.recipientAccountIds.map((id) => label(record, id)).join(', ')}</Text>
@@ -78,6 +78,7 @@ export function FindingPanel({ record, actorId, onChanged }) {
       <Text>{evidence.outcomeSource}</Text>
       <Button onClick={() => setShowTechnical(!showTechnical)}>{showTechnical ? 'Hide technical scope' : 'Technical scope'}</Button>
       {showTechnical && <Stack space="space.050">
+        <Text>Request ID: {evidence.requestId}</Text>
         <Text>Protocol: {evidence.protocol.name}</Text>
         <Text>Scope digest: {evidence.scopeDigest || 'Unavailable for earlier evidence'}</Text>
         {evidence.protocolConfiguration && <Text>False positive rate: {evidence.protocolConfiguration.falsePositiveRate}
