@@ -49,6 +49,14 @@ export function policySearchTerms(issue, dependencies) {
       found.some((word) => ['bank', 'banking'].includes(word))) {
     found.push('employee', 'payroll', 'conflict');
   }
+  if (!found.length) {
+    // Generic collaboration is not tied to the supplier vocabulary. Search
+    // a few meaningful issue terms, never whole descriptions or identifiers.
+    const stop = new Set(['about', 'after', 'before', 'change', 'check', 'data', 'from', 'issue',
+      'need', 'request', 'this', 'with', 'would', 'work']);
+    found.push(...[...new Set([issue.summary, ...(issue.labels || [])].join(' ').toLowerCase()
+      .match(/\b[a-z]{4,20}\b/g) || [])].filter((word) => !stop.has(word)).slice(0, 3));
+  }
   return [...new Set(found)].slice(0, 5);
 }
 

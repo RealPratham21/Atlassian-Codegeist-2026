@@ -7,15 +7,27 @@ import { Diagnostics } from './diagnostics.jsx';
 import { RequestDetails, RequestForm } from './collaboration.jsx';
 import { requestModel } from './request-model.js';
 import { findingModel } from './finding-model.js';
+import { openPrivateMatchAgent } from './rovo.js';
 
 export function IssuePanel() {
   const { data, error, loading, reload } = useBackend('issuePanelContext');
   const [showDiagnostics, setShowDiagnostics] = useState(false);
   const [navigationError, setNavigationError] = useState(null);
+  async function askRovo(prompt) {
+    try { setNavigationError(null); await openPrivateMatchAgent(prompt); }
+    catch (failure) { setNavigationError(failure.message || String(failure)); }
+  }
   const [analysis, setAnalysis] = useState({ loading: false, result: null, error: null });
   const [reviewOpen, setReviewOpen] = useState(false);
   const [creationMode, setCreationMode] = useState(null);
   const [selectedId, setSelectedId] = useState(null);
+  useEffect(() => {
+    // Capture the installed workspace route when the issue panel is used as
+    // the Rovo entry point. The resolver checks its tenant and app path.
+    router.getUrl({ target: 'module', moduleKey: 'private-match-workspace' })
+      .then((url) => invoke('workspaceRegisterLink', { location: url.toString() }))
+      .catch(() => {});
+  }, []);
   const requests = useBackend('collaborationIssueSummaries');
   const selected = useRequestDetail(selectedId);
   useEffect(() => {
@@ -57,6 +69,8 @@ export function IssuePanel() {
     {!loading && error && <ErrorView message={error} onRetry={reload} />}
     {!loading && data && <Stack space="space.200">
       <Text>{data.issue.key} · {data.issue.summary}</Text>
+      <Button onClick={() => askRovo(`Analyze Jira work item ${data.issue.key} for confidential verification. Cite sources and explain any recommendation.`)}>
+        Ask Private Match</Button>
       <Button onClick={analyze} isDisabled={analysis.loading}>Find verification opportunities</Button>
       {analysis.loading && <Stack space="space.100"><Spinner /><Text>Reading accessible work items and policies…</Text></Stack>}
       {analysis.error && <SectionMessage appearance="error" title="Analysis unavailable"><Text>{analysis.error}</Text></SectionMessage>}
@@ -68,6 +82,8 @@ export function IssuePanel() {
       <Button onClick={() => setCreationMode((mode) => mode === 'manual' ? null : 'manual')}>
         {creationMode === 'manual' ? 'Close request form' : 'Start a different verification'}
       </Button>
+      <Button onClick={() => askRovo(`Help me prepare a confidential verification request linked to Jira work item ${data.issue.key}. Use accessible context and ask for missing essentials.`)}>
+        Prepare with Private Match</Button>
       {creationMode && <RequestForm key={creationMode} issue
         actorId={data.identity.accountId}
         proposal={creationMode === 'proposal' ? analysis.result?.recommendation?.proposal : null}
@@ -92,6 +108,9 @@ export function IssuePanel() {
           <Button onClick={() => selected.reload()}>Retry</Button></SectionMessage>}
         {selected.data && <RequestDetails key={selected.data.id}
           record={selected.data} actorId={data.identity.accountId} onChanged={changed} compact />}
+        {selected.data?.execution?.status === 'completed' && selected.data?.recipientAccountIds?.includes(data.identity.accountId) &&
+          <Button onClick={() => askRovo(`Explain my authorized finding for request ${selectedId} and the next review step.`)}>
+            Explain finding with Private Match</Button>}
       </Stack>}
       <Button onClick={openWorkspace}>Open Private Match workspace</Button>
       {navigationError && <SectionMessage appearance="error"><Text>{navigationError}</Text></SectionMessage>}

@@ -11,7 +11,7 @@ function publicSource(source) {
   return source && { ...source };
 }
 
-function publicContext(context) {
+export function publicContext(context) {
   // The resolver analyzes full Jira and Confluence text privately. Return only
   // bounded, sourced summaries to the panel. Never log or return raw bank data.
   return {
@@ -34,7 +34,7 @@ function publicContext(context) {
   };
 }
 
-function publicRecommendation(result) {
+export function publicRecommendation(result) {
   if (!result.proposal) return { ...result, reason: redactText(result.reason) };
   const proposal = result.proposal;
   return {

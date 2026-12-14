@@ -22,6 +22,7 @@ import { createCollaborationResolvers } from './backend/collaboration.js';
 import { createExecutionService } from './services/execution.js';
 import { createExecutionResolvers } from './backend/execution.js';
 import { requestSummary } from './services/request-summary.js';
+import { createWorkspaceLinks } from './services/workspace-links.js';
 
 // Build each service once per function runtime. Resolver definitions and the
 // Rovo action share these services, including the same request access policy.
@@ -38,9 +39,10 @@ const collaborationStore = createCollaborationStore({ kvs, summarize: requestSum
 const collaboration = createCollaborationService({ store: collaborationStore, datasets, jira, graph });
 const execution = createExecutionService({ store: collaborationStore, datasets,
   scopeDigest: collaboration.scopeDigest });
+const workspaceLinks = createWorkspaceLinks({ kvs, jira });
 
 export const handler = makeResolver({
-  ...createWorkspaceResolvers({ identity, jira }),
+  ...createWorkspaceResolvers({ identity, jira, workspaceLinks }),
   ...createDiagnosticResolvers({ jira, confluence, graph, requests }),
   ...createRecommendationResolvers({ contextService }),
   ...createDatasetResolvers({ datasets }),
@@ -48,7 +50,14 @@ export const handler = makeResolver({
   ...createExecutionResolvers({ execution }),
 });
 
-const rovo = createRovoActions({ requests });
+const rovo = createRovoActions({ requests, collaboration, contextService, jira, confluence, workspaceLinks });
 export async function getSampleRequestStatus(payload, context) {
   return rovo.getSampleRequestStatus(payload, context);
 }
+export const rovoAnalyzeOpportunity = (payload, context) => rovo.analyzeOpportunity(payload, context);
+export const rovoDiscoverParticipants = (payload, context) => rovo.discoverParticipants(payload, context);
+export const rovoPrepareDraft = (payload, context) => rovo.prepareDraft(payload, context);
+export const rovoCreateDraft = (payload, context) => rovo.createDraft(payload, context);
+export const rovoMyRequests = (payload, context) => rovo.myRequests(payload, context);
+export const rovoRequestStatus = (payload, context) => rovo.requestStatus(payload, context);
+export const rovoAuthorizedFinding = (payload, context) => rovo.authorizedFinding(payload, context);
