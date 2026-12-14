@@ -4,6 +4,11 @@ function requireOk(response, label) {
 }
 
 export function createJiraService({ api, route }) {
+  async function getSiteUrl() {
+    const response = await api.asUser().requestJira(route`/rest/api/3/serverInfo`);
+    requireOk(response, 'Jira site lookup');
+    return (await response.json()).baseUrl;
+  }
   async function getCurrentUser(accountId) {
     // The resolver's account ID is supplied by Forge. Confirm that Jira's
     // asUser identity agrees before presenting a profile to the interface.
@@ -126,6 +131,6 @@ export function createJiraService({ api, route }) {
     return (await response.json()).id;
   }
 
-  return { getCurrentUser, getIssue, getUser, searchUsers, context, accessProbe,
+  return { getSiteUrl, getCurrentUser, getIssue, getUser, searchUsers, context, accessProbe,
     publishSafeVerification };
 }
