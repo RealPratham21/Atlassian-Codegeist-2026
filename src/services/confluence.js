@@ -15,6 +15,19 @@ export function storageToText(storage) {
 }
 
 export function createConfluenceService({ api, route }) {
+  async function readPolicySummary(id, expectedVersion) {
+    if (!/^\d{1,30}$/.test(String(id || ''))) throw new Error('Invalid policy ID.');
+    const response = await api.asUser().requestConfluence(route`/wiki/api/v2/pages/${id}?body-format=storage`);
+    // A recipient's access to a finding does not imply access to the source
+    // page. A missing or restricted policy is represented without its text.
+    if (response.status === 403 || response.status === 404) return { available: false };
+    if (!response.ok) throw new Error(`Confluence policy retrieval failed (HTTP ${response.status}).`);
+    const page = await response.json();
+    const version = page.version?.number;
+    if (version !== expectedVersion) return { available: false, currentVersion: version,
+      note: 'The policy changed since the verification; review the linked page.' };
+    return { available: true, version, excerpt: storageToText(page.body?.storage?.value).slice(0, 400) };
+  }
   async function discover() {
     // CQL discovers current policies in the shared space. No page ID or
     // organizational relationship is baked into the application.
@@ -48,13 +61,13 @@ export function createConfluenceService({ api, route }) {
   }
 
   async function searchRelevant(terms) {
-    // Only issue-derived, validated words enter CQL. Limit candidates before
-    // fetching page bodies so analysis does not indiscriminately read NTOPS.
+    // Only issue-derived, validated words enter CQL. Search pages the user can
+    // access across the site, then bound candidates before reading bodies.
     const words = [...new Set((terms || []).map((term) => String(term).toLowerCase()))]
       .filter((term) => /^[a-z][a-z0-9-]{2,}$/.test(term)).slice(0, 5);
     if (!words.length) return { pages: [], searchTerms: [], hasMore: false };
     const clause = words.map((term) => `text ~ "${term}"`).join(' OR ');
-    const cql = `space = "NTOPS" AND type = page AND (${clause}) ORDER BY lastmodified DESC`;
+    const cql = `type = page AND (${clause}) ORDER BY lastmodified DESC`;
     const response = await api.asUser().requestConfluence(route`/wiki/rest/api/search?cql=${cql}&limit=12`);
     if (!response.ok) throw new Error(`Confluence contextual search failed (HTTP ${response.status}).`);
     const search = await response.json();
@@ -82,5 +95,5 @@ export function createConfluenceService({ api, route }) {
     }));
     return { pages: pages.filter(Boolean), searchTerms: words, hasMore: Boolean(search._links?.next) };
   }
-  return { discover, searchRelevant };
+  return { discover, searchRelevant, readPolicySummary };
 }

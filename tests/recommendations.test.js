@@ -116,7 +116,7 @@ test('Confluence contextual search limits page bodies and keeps source metadata'
   } }) };
   const result = await createConfluenceService({ api, route }).searchRelevant(['supplier', 'bank']);
   assert.equal(paths.length, 7); // One CQL search plus at most six page reads.
-  assert.match(paths[0], /NTOPS/);
+  assert.match(paths[0], /type.*page/);
   assert.equal(result.pages[0].text, 'Supplier & employee screening');
   assert.equal(result.pages[0].version, 2);
 });

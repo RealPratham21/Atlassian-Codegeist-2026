@@ -223,8 +223,9 @@ export function createCollaborationService({ store, datasets, jira, graph, creat
       selectedCount: version.selectedCount };
   }
   return {
-    async create({ accountId, input, originIssueKey = null, template = null }) {
+    async create({ accountId, input, originIssueKey = null, template = null, draftOnly = false }) {
       if (!input || typeof input !== 'object') throw new Error('Enter request details.');
+      if (draftOnly && input.selfSelection) throw new Error('A private draft cannot authorize a contribution.');
       const owners = ids(input.ownerAccountIds, 2);
       if (owners.length !== 2) throw new Error('Select two different data owners.');
       const reviewers = ids(input.reviewerAccountIds || []);
@@ -268,13 +269,16 @@ export function createCollaborationService({ store, datasets, jira, graph, creat
           contribution: null, approval: null })),
         reviewerAccountIds: reviewers.filter((id) => !owners.includes(id)),
         recipientAccountIds: resultRecipients,
-        policies: (defaults.policies || []).map((policy) => ({ title: text(policy.title, 150, true),
+        policies: (defaults.policies || []).map((policy) => ({ ...(policy.id ? { id: text(policy.id, 80, true) } : {}),
+          title: text(policy.title, 150, true),
           url: text(policy.url, 500, true), version: policy.version })),
         disclosure: { permittedOutput, restrictions: [
           ...(defaults.disclosure?.restrictions || []),
           ...((input.restrictions || []).filter((item) => typeof item === 'string').slice(0, 5).map((item) => text(item, 200, true))),
         ] },
-        status: workflowVersion === 2 ? 'awaiting_contributions' : 'draft', createdAt: timestamp, updatedAt: timestamp,
+        // Rovo prepares a private, reviewable draft. The initiator must use
+        // the existing Share request control before owners can see it.
+        status: draftOnly || workflowVersion !== 2 ? 'draft' : 'awaiting_contributions', createdAt: timestamp, updatedAt: timestamp,
         activity: [{ actorAccountId: accountId, type: 'created', at: timestamp, revision: 1 }] };
       if (workflowVersion === 2 && input.selfSelection) {
         const position = record.contributors.findIndex((item) => item.accountId === accountId);

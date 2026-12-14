@@ -16,7 +16,7 @@ export function supplierRequestDefaults(proposal) {
       { concept: 'Active employee payroll banking identifier', expectedType: 'employee_payroll',
         requiredFilter: { field: 'status', operator: 'equals', value: 'active' } },
     ],
-    policies: proposal.policies.map((policy) => ({ title: policy.title, url: policy.source.url,
+    policies: proposal.policies.map((policy) => ({ id: policy.source.id, title: policy.title, url: policy.source.url,
       version: policy.source.version })),
     disclosure: { permittedOutput: 'indicator', restrictions: ['No raw banking identifiers or full records'] },
   };

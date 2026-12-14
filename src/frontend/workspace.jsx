@@ -2,13 +2,15 @@ import React, { useEffect, useRef, useState } from 'react';
 import ForgeReconciler, {
   Button, Frame, Heading, Inline, Link, Lozenge, SectionMessage, Stack, Tab, TabList, TabPanel, Tabs, Text,
 } from '@forge/react';
+import { invoke, view } from '@forge/bridge';
 import { useBackend, useRefreshOnAppEvent, useRefreshOnFocus, useVisiblePolling } from './api.js';
 import { ErrorView, LoadingView } from './components.jsx';
 import { ApprovalsView, RequestsView } from './collaboration.jsx';
 import { displayDate, requestCounts, requestModel } from './request-model.js';
 import { findingModel } from './finding-model.js';
+import { openPrivateMatchAgent } from './rovo.js';
 
-function Findings({ records, actorId, onOpen }) {
+function Findings({ records, actorId, onOpen, onExplain }) {
   const findings = records.filter((record) => record.recipientAccountIds.includes(actorId) && record.execution?.status === 'completed' && record.execution.result);
   return <Stack space="space.150"><Heading size="medium">Findings</Heading>
     {findings.length === 0 && <Text>No completed findings are authorized for your account.</Text>}
@@ -17,6 +19,7 @@ function Findings({ records, actorId, onOpen }) {
       <Lozenge>{findingModel(record)?.outcome}</Lozenge>
       <Text>{record.summary}</Text>
       <Button onClick={() => onOpen(record.id)}>View finding and evidence</Button>
+      <Button onClick={() => onExplain(record.id)}>Explain with Private Match</Button>
     </Stack>)}
   </Stack>;
 }
@@ -39,7 +42,7 @@ function Audit({ onOpen }) {
   </Stack>;
 }
 
-function Overview({ context, requests, onOpen, onNew }) {
+function Overview({ context, requests, onOpen, onNew, onAsk }) {
   const { user, teams } = context;
   const counts = requestCounts(requests, user.accountId);
   const pending = requests.filter((record) => requestModel(record, user.accountId).pending);
@@ -54,6 +57,7 @@ function Overview({ context, requests, onOpen, onNew }) {
       <Stack space="space.050"><Heading size="small">Completed</Heading><Text>{counts.completed}</Text></Stack>
     </Inline>
     <Button onClick={onNew}>View verification requests</Button>
+    <Button onClick={onAsk}>Explain my next actions</Button>
     <Heading size="small">Next actions</Heading>
     {pending.length === 0 && <Text>You are up to date. No action is waiting for you.</Text>}
     {pending.map((record) => <Button key={record.id} onClick={() => onOpen(record.id)}>
@@ -88,6 +92,22 @@ function Overview({ context, requests, onOpen, onNew }) {
 function Workspace() {
   const [tab, setTab] = useState(0);
   const [focusId, setFocusId] = useState(null);
+  const [rovoError, setRovoError] = useState(null);
+  useEffect(() => {
+    // The host location is the actual installed global-page URL. Register a
+    // validated base link for Rovo and honor an optional request deep link.
+    view.getContext().then((context) => {
+      const location = context?.extension?.location;
+      if (!location) return;
+      const id = new URL(location).searchParams.get('privateMatchRequestId');
+      if (id) { setFocusId(id); setTab(1); }
+      invoke('workspaceRegisterLink', { location }).catch(() => {});
+    }).catch(() => {});
+  }, []);
+  async function askRovo(prompt) {
+    try { setRovoError(null); await openPrivateMatchAgent(prompt); }
+    catch (failure) { setRovoError(failure.message || String(failure)); }
+  }
   const { data, error, loading, reload } = useBackend('workspaceContext');
   const requests = useBackend('collaborationSummaries');
   const previousTab = useRef(null);
@@ -107,6 +127,7 @@ function Workspace() {
     {!loading && error && <ErrorView message={error} onRetry={reload} />}
     {!requests.loading && requests.error && <ErrorView message={requests.error} onRetry={requests.reload} />}
     <Button onClick={() => requests.reload(true)}>Refresh workspace</Button>
+    {rovoError && <SectionMessage appearance="warning"><Text>{rovoError}</Text></SectionMessage>}
     {!loading && data && <Tabs id="private-match-workspace" selected={tab} onChange={setTab}>
       <TabList>
         <Tab>Overview</Tab>
@@ -116,12 +137,16 @@ function Workspace() {
         <Tab>Findings</Tab>
         <Tab>Audit Log</Tab>
       </TabList>
-      <TabPanel><Overview context={data} requests={requests.data || []} onOpen={openRequest} onNew={() => setTab(1)} /></TabPanel>
-      <TabPanel><RequestsView records={requests.data || []} actorId={data.user.accountId} onChanged={requests.reload}
-        onDatasets={() => setTab(2)} focusId={focusId} /></TabPanel>
+      <TabPanel><Overview context={data} requests={requests.data || []} onOpen={openRequest} onNew={() => setTab(1)}
+        onAsk={() => askRovo('What Private Match actions need my attention? Use my current requests and give direct links.')} /></TabPanel>
+      <TabPanel><Stack space="space.150"><Button onClick={() => askRovo('Help me prepare a confidential verification request. Ask only for missing essentials, then prepare a reviewable draft proposal.')}>
+        Help prepare a request</Button>
+        <RequestsView records={requests.data || []} actorId={data.user.accountId} onChanged={requests.reload}
+          onDatasets={() => setTab(2)} focusId={focusId} /></Stack></TabPanel>
       <TabPanel>{tab === 2 && <Frame resource="dataset-manager" />}</TabPanel>
       <TabPanel><ApprovalsView records={requests.data || []} actorId={data.user.accountId} onOpen={openRequest} /></TabPanel>
-      <TabPanel><Findings records={requests.data || []} actorId={data.user.accountId} onOpen={openRequest} /></TabPanel>
+      <TabPanel><Findings records={requests.data || []} actorId={data.user.accountId} onOpen={openRequest}
+        onExplain={(id) => askRovo(`Explain my authorized finding for request ${id} and the next review step.`)} /></TabPanel>
       <TabPanel>{tab === 5 && <Audit onOpen={openRequest} />}</TabPanel>
     </Tabs>}
   </Stack>;

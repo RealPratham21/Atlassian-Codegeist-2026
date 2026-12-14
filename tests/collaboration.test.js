@@ -63,6 +63,20 @@ const input = { title: 'Compare identifiers', purpose: 'Check overlap for a docu
   operation: 'overlap', ownerAccountIds: ['daniel', 'emma'], reviewerAccountIds: ['sarah'],
   recipientAccountIds: ['sarah'], requirements: [{ concept: 'Supplier code' }, { concept: 'Employee code' }] };
 
+test('Rovo workflow 2 draft remains initiator-only until explicitly shared', async () => {
+  const { service } = fixture();
+  const scoped = { ...input, workflowVersion: 2, recipientAccountIds: ['daniel', 'sarah'],
+    clientAccountId: 'daniel' };
+  const draft = await service.create({ accountId: 'coordinator', input: scoped, draftOnly: true });
+  assert.equal(draft.status, 'draft');
+  assert.deepEqual(await service.list({ accountId: 'emma' }), []);
+  await assert.rejects(service.read({ accountId: 'sarah', id: draft.id }), /unavailable/);
+  const shared = await service.invite({ accountId: 'coordinator', id: draft.id,
+    expectedChangeNumber: draft.changeNumber });
+  assert.equal(shared.status, 'awaiting_contributions');
+  assert.equal((await service.list({ accountId: 'emma' })).length, 1);
+});
+
 test('generic request remains private until invitation and requires two independent same-revision approvals', async () => {
   const { service, addDataset, datasets } = fixture();
   addDataset('d1', 'daniel'); addDataset('d2', 'emma', { commitment: 'b'.repeat(64) });

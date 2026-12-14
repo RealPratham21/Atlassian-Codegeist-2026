@@ -105,7 +105,7 @@ export function recommendSupplierEmployee(context) {
   const hasBank = BANK.test(issueText);
   const hasChange = CHANGE.test(issueText);
   if (!hasSupplier && !hasBank) {
-    return { status: 'no-opportunity', reason: 'This work item does not describe a supplier banking change.' };
+    return { status: 'no-opportunity', reason: 'No built-in supplier banking screening opportunity was found. A different confidential comparison can still be prepared if the business purpose and owners are known.' };
   }
   if (!(hasSupplier && hasBank && hasChange)) {
     return { status: 'insufficient-context', reason: 'The work item does not clearly establish a supplier bank-detail change.', missingInformation: ['Confirm the supplier banking change in the Jira work item.'] };
