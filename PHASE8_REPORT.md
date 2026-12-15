@@ -52,3 +52,7 @@ The old diagnostic sample action is no longer offered to the production agent. T
 ## Deployment
 
 From the Forge app root, run `npm test`, `npm run build` in `static/hello-world`, `forge lint`, then `forge deploy --non-interactive --environment development`. The existing installation needs no upgrade because no scopes or egress controls changed. Run `forge install --non-interactive --upgrade --site https://one-atlas-uclu.atlassian.net --product jira --environment development` only if a future manifest change adds permissions.
+
+## Rovo proposal input fix (December 15, 2026)
+
+The first live conversation reached the Prepare verification draft action, but the model sent human-readable operation labels. Forge logs showed repeated `Select a supported verification operation` errors in `parseProposal`; there was no evidence of a PSI engine or policy failure. The action now normalizes a small allowlist of labels for the three existing operations into canonical `overlap`, `cardinality`, or `matched_references` values before creating the review digest. Unsupported disclosures still fail. Agent and action instructions state the exact codes, preserve the user's requested disclosure, and explain an input error accurately. A focused test covers all three labels, a matched-reference draft creation, and rejection of raw-row disclosure. The full suite passed with **51 tests**, the static build and Forge lint passed, and the fix was deployed to development as **4.6.0**. Live conversational acceptance remains for the user.
