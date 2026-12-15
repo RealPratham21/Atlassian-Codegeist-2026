@@ -45,6 +45,30 @@ test('Rovo proposal validation rejects missing owners, unsupported operations an
   assert.equal(calls.length, 0);
 });
 
+test('Rovo accepts supported display labels but stores canonical operations and disclosure', async () => {
+  const { actions, calls } = harness();
+  for (const [label, operation, permittedOutput] of [
+    ['overlap yes/no', 'overlap', 'indicator'],
+    ['intersection count', 'cardinality', 'count'],
+    ['computing-owner matched record references', 'matched_references', 'client_references'],
+    ['computing owner’s matched record references', 'matched_references', 'client_references'],
+  ]) {
+    const ready = await actions.prepareDraft({ proposalJson: JSON.stringify({ ...proposal, operation: label }) }, user('owner-a'));
+    const normalized = JSON.parse(ready.proposalJson);
+    assert.equal(normalized.operation, operation);
+    assert.equal(normalized.permittedOutput, permittedOutput);
+    assert.equal(ready.reviewDigest.length, 64);
+    if (operation === 'matched_references') {
+      await actions.createDraft({ proposalJson: ready.proposalJson, reviewDigest: ready.reviewDigest,
+        confirmation: 'Create this Private Match draft' }, user('owner-a'));
+      assert.equal(calls.at(-1).input.operation, 'matched_references');
+      assert.equal(calls.at(-1).draftOnly, true);
+    }
+  }
+  await assert.rejects(actions.prepareDraft({ proposalJson: JSON.stringify({ ...proposal,
+    operation: 'raw matched rows' }) }, user('owner-a')), /Unsupported operation/);
+});
+
 test('Rovo derives actor from Forge context and creates only a private confirmed draft', async () => {
   const { actions, calls } = harness();
   const payload = { proposalJson: JSON.stringify(proposal), accountId: 'attacker' };
