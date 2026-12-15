@@ -8,6 +8,34 @@ import { findingModel } from '../frontend/finding-model.js';
 const issuePattern = /^[A-Z][A-Z0-9_]*-\d+$/;
 const requestPattern = /^[0-9a-f]{8}-[0-9a-f-]{27,}$/i;
 const outputFor = { overlap: 'indicator', cardinality: 'count', matched_references: 'client_references' };
+// Rovo extracts free-text action inputs. Keep the application's stored values
+// canonical, while accepting only well-defined labels for those same three
+// outputs. This prevents a display label from blocking an otherwise valid
+// proposal and does not introduce any additional disclosure mode.
+const operationAliases = new Map([
+  ['overlap', 'overlap'], ['overlap yes no', 'overlap'],
+  ['overlap no overlap indicator', 'overlap'],
+  ['intersection overlap no overlap indicator', 'overlap'], ['yes no', 'overlap'],
+  ['binary overlap', 'overlap'], ['indicator', 'overlap'],
+  ['cardinality', 'cardinality'], ['intersection count', 'cardinality'],
+  ['match count', 'cardinality'], ['count', 'cardinality'],
+  ['matched references', 'matched_references'],
+  ['matched record references', 'matched_references'],
+  ['computing owner matched references', 'matched_references'],
+  ['computing owner matched record references', 'matched_references'],
+  ['client references', 'matched_references'],
+]);
+
+function canonicalOperation(value) {
+  const label = required(value, 80, 'Operation');
+  const key = label.toLowerCase().replace(/[’']s\b/g, '')
+    .replace(/[_\-–—/()’']/g, ' ').replace(/\s+/g, ' ').trim();
+  const operation = operationAliases.get(key);
+  if (!operation) {
+    throw new Error('Unsupported operation. Use overlap (yes/no), cardinality (intersection count), or matched_references (computing-owner matched record references).');
+  }
+  return operation;
+}
 
 // Model-extracted payload fields never establish identity. The second argument
 // is the trusted Forge invocation context for every action.
@@ -34,8 +62,7 @@ function parseProposal(json) {
   const recipients = ids(raw.recipientAccountIds, 5, 'result recipients');
   const reviewers = ids(raw.reviewerAccountIds || [], 5, 'reviewers');
   if (owners.length !== 2 || !recipients.length) throw new Error('Two distinct owners and a recipient are required.');
-  const operation = required(raw.operation, 40, 'Operation');
-  if (!outputFor[operation]) throw new Error('Select a supported verification operation.');
+  const operation = canonicalOperation(raw.operation);
   const clientAccountId = required(raw.clientAccountId, 150, 'Computing owner');
   if (!owners.includes(clientAccountId) || !recipients.includes(clientAccountId))
     throw new Error('The computing owner must be an authorized result recipient.');
