@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Button, Heading, Link, SectionMessage, Spinner, Stack, Text } from '@forge/react';
+import { Button, Heading, Inline, Link, SectionMessage, Spinner, Stack, Text } from '@forge/react';
 import { invoke, router } from '@forge/bridge';
 import { useBackend, useRefreshOnAppEvent, useRefreshOnFocus, useRequestDetail, useVisiblePolling } from './api.js';
 import { ErrorView, LoadingView } from './components.jsx';
@@ -8,6 +8,7 @@ import { RequestDetails, RequestForm } from './collaboration.jsx';
 import { requestModel } from './request-model.js';
 import { findingModel } from './finding-model.js';
 import { openPrivateMatchAgent } from './rovo.js';
+import { Status, Surface } from './design.jsx';
 
 export function IssuePanel() {
   const { data, error, loading, reload } = useBackend('issuePanelContext');
@@ -21,6 +22,8 @@ export function IssuePanel() {
   const [reviewOpen, setReviewOpen] = useState(false);
   const [creationMode, setCreationMode] = useState(null);
   const [selectedId, setSelectedId] = useState(null);
+  const [showMore, setShowMore] = useState(false);
+  const [showAll, setShowAll] = useState(false);
   useEffect(() => {
     // Capture the installed workspace route when the issue panel is used as
     // the Rovo entry point. The resolver checks its tenant and app path.
@@ -29,6 +32,9 @@ export function IssuePanel() {
       .catch(() => {});
   }, []);
   const requests = useBackend('collaborationIssueSummaries');
+  const visibleRequests = (requests.data || []).slice(0, showAll ? undefined : 3);
+  const nextRequest = (requests.data || []).find((record) =>
+    requestModel(record, data?.identity?.accountId).pending);
   const selected = useRequestDetail(selectedId);
   useEffect(() => {
     const summary = (requests.data || []).find((item) => item.id === selectedId);
@@ -63,15 +69,23 @@ export function IssuePanel() {
     }
   }
 
-  return <Stack space="space.300">
-    <Heading size="medium">Private Match</Heading>
+  return <Stack space="space.200">
+    <Heading size="small">Private Match</Heading>
     {loading && <LoadingView />}
     {!loading && error && <ErrorView message={error} onRetry={reload} />}
-    {!loading && data && <Stack space="space.200">
+    {!loading && data && <Stack space="space.150">
       <Text>{data.issue.key} · {data.issue.summary}</Text>
-      <Button onClick={() => askRovo(`Analyze Jira work item ${data.issue.key} for confidential verification. Cite sources and explain any recommendation.`)}>
-        Ask Private Match</Button>
-      <Button onClick={analyze} isDisabled={analysis.loading}>Find verification opportunities</Button>
+      {nextRequest && <Surface><Stack space="space.100"><Heading size="small">Your next action</Heading>
+        <Text>{nextRequest.title}</Text>
+        <Text>{requestModel(nextRequest, data.identity.accountId).action}</Text>
+        <Button appearance="primary" onClick={() => setSelectedId(nextRequest.id)}>Open request</Button>
+      </Stack></Surface>}
+      <Inline shouldWrap space="space.100">
+        <Button appearance={nextRequest ? 'default' : 'primary'} onClick={analyze} isDisabled={analysis.loading}>
+          Find verification opportunities</Button>
+        <Button onClick={() => askRovo(`Analyze Jira work item ${data.issue.key} for confidential verification. Cite sources and explain any recommendation.`)}>
+          Ask Private Match</Button>
+      </Inline>
       {analysis.loading && <Stack space="space.100"><Spinner /><Text>Reading accessible work items and policies…</Text></Stack>}
       {analysis.error && <SectionMessage appearance="error" title="Analysis unavailable"><Text>{analysis.error}</Text></SectionMessage>}
       {analysis.result && <Recommendation result={analysis.result} reviewOpen={reviewOpen}
@@ -79,29 +93,37 @@ export function IssuePanel() {
       {analysis.result?.recommendation?.status === 'supported' && <Button appearance="primary" onClick={() => setCreationMode((mode) => mode === 'proposal' ? null : 'proposal')}>
         {creationMode === 'proposal' ? 'Close request form' : 'Start suggested verification'}
       </Button>}
-      <Button onClick={() => setCreationMode((mode) => mode === 'manual' ? null : 'manual')}>
-        {creationMode === 'manual' ? 'Close request form' : 'Start a different verification'}
-      </Button>
-      <Button onClick={() => askRovo(`Help me prepare a confidential verification request linked to Jira work item ${data.issue.key}. Use accessible context and ask for missing essentials.`)}>
-        Prepare with Private Match</Button>
+      <Button onClick={() => setShowMore((open) => !open)}>{showMore ? 'Hide other options' : 'More options'}</Button>
+      {showMore && <Stack space="space.100">
+        <Button onClick={() => setCreationMode((mode) => mode === 'manual' ? null : 'manual')}>
+          {creationMode === 'manual' ? 'Close request form' : 'Start a different verification'}</Button>
+        <Button onClick={() => askRovo(`Help me prepare a confidential verification request linked to Jira work item ${data.issue.key}. Use accessible context and ask for missing essentials.`)}>
+          Prepare with Private Match</Button>
+        <Button onClick={openWorkspace}>Open workspace</Button>
+      </Stack>}
       {creationMode && <RequestForm key={creationMode} issue
         actorId={data.identity.accountId}
         proposal={creationMode === 'proposal' ? analysis.result?.recommendation?.proposal : null}
         onCreated={(record) => { setCreationMode(null); setSelectedId(record.id); requests.reload(true); }} />}
-      <Heading size="small">Verification requests</Heading>
-      <Button onClick={() => requests.reload(true)}>Refresh requests</Button>
+      <Inline spread="space-between" grow="fill" alignBlock="center" shouldWrap space="space.100">
+        <Heading size="small">Verification requests</Heading>
+        <Button onClick={() => requests.reload(true)}>Refresh</Button>
+      </Inline>
       {requests.loading && <Spinner />}
       {requests.error && <SectionMessage appearance="warning"><Text>{requests.error}</Text></SectionMessage>}
-      {(requests.data || []).length === 0 && !requests.loading && <Text>No requests visible to your account yet.</Text>}
-      {(requests.data || []).map((record) => { const model = requestModel(record, data.identity.accountId);
-        return <Stack key={record.id} space="space.100">
-          <Heading size="small">{record.title}</Heading>
-          <Text>{model.status} · {model.names.join(' and ')}</Text>
+      {(requests.data || []).length === 0 && !requests.loading && <Surface><Text>No verifications linked to this work item yet.</Text></Surface>}
+      {visibleRequests.map((record) => { const model = requestModel(record, data.identity.accountId);
+        return <Surface key={record.id}><Stack space="space.100">
+          <Inline shouldWrap alignBlock="center" space="space.100"><Heading size="small">{record.title}</Heading>
+            <Status record={record} model={model} /></Inline>
+          <Text>{model.names.join(' and ')}</Text>
           {model.outcome && <SectionMessage appearance={findingModel(record).appearance} title={model.outcome}>
-            <Text>{findingModel(record).nextAction} Open Private Match for authorized evidence.</Text></SectionMessage>}
+            <Text>{findingModel(record).nextAction}</Text></SectionMessage>}
           {model.action && <Text>Next: {model.action}</Text>}
-          <Button onClick={() => setSelectedId(record.id)}>{selectedId === record.id ? 'Request open below' : 'Open request here'}</Button>
-        </Stack>; })}
+          <Button onClick={() => setSelectedId(record.id)}>{selectedId === record.id ? 'Viewing request' : 'Open request'}</Button>
+        </Stack></Surface>; })}
+      {(requests.data || []).length > 3 && <Button onClick={() => setShowAll((value) => !value)}>
+        {showAll ? 'Show fewer requests' : `Show all ${requests.data.length} requests`}</Button>}
       {selectedId && <Stack space="space.150">
         {selected.loading && <Spinner />}
         {selected.error && <SectionMessage appearance="error"><Text>{selected.error}</Text>
@@ -112,7 +134,6 @@ export function IssuePanel() {
           <Button onClick={() => askRovo(`Explain my authorized finding for request ${selectedId} and the next review step.`)}>
             Explain finding with Private Match</Button>}
       </Stack>}
-      <Button onClick={openWorkspace}>Open Private Match workspace</Button>
       {navigationError && <SectionMessage appearance="error"><Text>{navigationError}</Text></SectionMessage>}
       {data.diagnosticsEnabled && <Button onClick={() => setShowDiagnostics((shown) => !shown)}>
         {showDiagnostics ? 'Hide developer diagnostics' : 'Show developer diagnostics'}

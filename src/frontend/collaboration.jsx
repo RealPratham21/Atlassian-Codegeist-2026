@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { Button, DynamicTable, Frame, Heading, Inline, Link, Lozenge, SectionMessage, Select, Spinner, Stack, Text,
-  TextArea, Textfield, UserPicker } from '@forge/react';
+import { Button, DynamicTable, Frame, Heading, Inline, Link, Lozenge, ProgressBar, SectionMessage,
+  Select, Spinner, Stack, Text, TextArea, Textfield, UserPicker } from '@forge/react';
 import { events, invoke } from '@forge/bridge';
 import { displayDate, requestModel } from './request-model.js';
 import { FindingPanel } from './finding-panel.jsx';
 import { useRequestDetail } from './api.js';
+import { People, SectionTitle, Status, Surface } from './design.jsx';
 
 const personId = (value) => value?.id || value?.accountId || null;
 const personIds = (value) => (Array.isArray(value) ? value : value ? [value] : []).map(personId).filter(Boolean);
@@ -331,23 +332,39 @@ export function RequestDetails({ record, actorId, onChanged, onDatasets, compact
   const action = useAction(onChanged);
   const owner = record.contributors.find((item) => item.accountId === actorId);
   const isInitiator = record.initiatorAccountId === actorId;
+  const confirmedCount = record.contributors.filter((item) => item.confirmed ?? Boolean(item.approval)).length;
   return <Stack space="space.200">
-    <Inline space="space.100"><Heading size="small">{record.title}</Heading><Lozenge>{model.status}</Lozenge></Inline>
-    <Text>{record.summary}</Text>
-    <Text>Data owners: {model.names.join(' and ')}</Text>
+    <Surface><Stack space="space.150">
+      <Inline shouldWrap alignBlock="center" space="space.100">
+        <Heading size="small">{record.title}</Heading><Status record={record} model={model} />
+      </Inline>
+      <Text>{record.summary}</Text>
+      <Inline shouldWrap alignBlock="center" space="space.100"><People record={record} />
+        {model.origin && <Text>Linked work item: {model.origin}</Text>}</Inline>
+      {!model.closed && !model.completed && <Stack space="space.050">
+        <Text>{confirmedCount} of {record.contributors.length} data owners confirmed</Text>
+        <ProgressBar value={confirmedCount / Math.max(1, record.contributors.length)}
+          ariaLabel={`${confirmedCount} of ${record.contributors.length} data owners confirmed`} />
+      </Stack>}
+      {model.next.pending && <SectionMessage appearance="information" title="Your next step">
+        <Text>{model.next.label}</Text></SectionMessage>}
+    </Stack></Surface>
     {model.next.kind === 'wait' && !model.closed && !model.completed &&
       <SectionMessage appearance="information"><Text>{model.next.label}.
         {record.status === 'authorized' && owner
           ? ' Keep this request open with your local vault unlocked so your browser can respond when needed.'
           : ' No action is needed from you now.'}</Text></SectionMessage>}
-    {['awaiting_contributions', 'awaiting_approvals'].includes(record.status) &&
-      record.contributors.map((item) => <Text key={item.accountId}>
-        {labelFor(record, item.accountId)}: {(item.confirmed ?? Boolean(item.approval))
-          ? 'Confirmed' : 'Needs to confirm participation'}</Text>)}
-    {model.origin && <Text>Work item: {model.origin}</Text>}
+    {['awaiting_contributions', 'awaiting_approvals'].includes(record.status) && <Surface><Stack space="space.100">
+      <Heading size="small">Participation</Heading>
+      {record.contributors.map((item) => <Inline key={item.accountId} shouldWrap alignBlock="center" space="space.100">
+        <Text>{labelFor(record, item.accountId)}</Text>
+        <Lozenge appearance={(item.confirmed ?? Boolean(item.approval)) ? 'success' : 'warning'}>
+          {(item.confirmed ?? Boolean(item.approval)) ? 'Confirmed' : 'Waiting'}</Lozenge>
+      </Inline>)}
+    </Stack></Surface>}
     {model.completed && <FindingPanel record={record} actorId={actorId} onChanged={onChanged} />}
     {!model.completed && !model.closed && record.status === 'authorized' &&
-      <Text>Private verification continues when each owner opens their local data here and unlocks their vault.</Text>}
+      <Text>Each owner’s browser continues its private step when the local vault is unlocked.</Text>}
     <Button onClick={() => setShowScope(!showScope)}>{showScope ? 'Hide scope and policies' : 'Review scope and policies'}</Button>
     {showScope && <Stack space="space.100">
       <Text>Purpose: {record.purpose}</Text>
@@ -398,16 +415,20 @@ export function RequestDetails({ record, actorId, onChanged, onDatasets, compact
   </Stack>;
 }
 
-export function RequestsView({ records, actorId, onChanged, onDatasets, focusId }) {
+export function RequestsView({ records, actorId, onChanged, onDatasets, focusId, createSignal = 0 }) {
   const [creating, setCreating] = useState(false);
   const [selectedId, setSelectedId] = useState(null);
   const [filter, setFilter] = useState('all');
+  const [search, setSearch] = useState('');
   useEffect(() => { if (focusId) setSelectedId(focusId); }, [focusId]);
-  const visible = records.filter((record) => filter === 'all' ||
+  useEffect(() => { if (createSignal) setCreating(true); }, [createSignal]);
+  const visible = records.filter((record) => (filter === 'all' ||
     (filter === 'created' && record.initiatorAccountId === actorId) ||
     (filter === 'received' && record.initiatorAccountId !== actorId) ||
     (filter === 'completed' && requestModel(record, actorId).completed) ||
-    (filter === 'active' && !requestModel(record, actorId).completed && !requestModel(record, actorId).closed));
+    (filter === 'active' && !requestModel(record, actorId).completed && !requestModel(record, actorId).closed)) &&
+    `${record.title} ${record.summary} ${record.originIssueKey || ''} ${record.contributors.map((item) =>
+      record.participantProfiles?.[item.accountId] || '').join(' ')}`.toLowerCase().includes(search.trim().toLowerCase()));
   const selected = useRequestDetail(selectedId);
   useEffect(() => {
     const summary = records.find((item) => item.id === selectedId);
@@ -415,21 +436,31 @@ export function RequestsView({ records, actorId, onChanged, onDatasets, focusId 
   }, [records, selectedId, selected.data?.changeNumber, selected.reload]);
   async function changed(record) { await Promise.all([selected.reload(record), onChanged?.()]); }
   return <Stack space="space.250">
-    <Heading size="medium">Verification requests</Heading>
-    <Button appearance="primary" onClick={() => setCreating(!creating)}>{creating ? 'Close form' : 'New request'}</Button>
+    <SectionTitle title="Verification requests" action={<Button appearance="primary" onClick={() => setCreating(!creating)}>
+      {creating ? 'Close form' : 'Create verification'}</Button>} />
     {creating && <RequestForm actorId={actorId} onDatasets={onDatasets}
       onCreated={(record) => { setCreating(false); setSelectedId(record.id); onChanged(); }} />}
-    <Select options={options(['all', 'active', 'completed', 'created', 'received'])}
-      value={{ label: filter, value: filter }} onChange={(option) => setFilter(valueOf(option))} />
-    {visible.length === 0 && <Text>No requests in this view.</Text>}
-    {visible.length > 0 && <DynamicTable head={{ cells: [{ key: 'title', content: 'Request' },
+    <Inline shouldWrap space="space.150" alignBlock="center">
+      <Textfield value={search} onChange={(event) => setSearch(event.target.value)}
+        placeholder="Search requests or participants" aria-label="Search verification requests" />
+      <Select options={[{ label: 'All requests', value: 'all' }, { label: 'Active', value: 'active' },
+        { label: 'Completed', value: 'completed' }, { label: 'Created by me', value: 'created' },
+        { label: 'Shared with me', value: 'received' }]}
+        value={{ label: filter, value: filter }} onChange={(option) => setFilter(valueOf(option))} />
+      <Text>{visible.length} shown</Text>
+    </Inline>
+    {visible.length === 0 && <Surface><Text>{records.length
+      ? 'No requests match this search and filter.' : 'No requests yet. Create one to begin a confidential verification.'}</Text></Surface>}
+    {visible.length > 0 && <DynamicTable rowsPerPage={10} head={{ cells: [{ key: 'title', content: 'Request', isSortable: true },
       { key: 'status', content: 'Status' }, { key: 'owners', content: 'Data owners' },
-      { key: 'updated', content: 'Updated' }] }}
+      { key: 'updated', content: 'Updated', isSortable: true }] }}
       rows={visible.map((record) => { const model = requestModel(record, actorId);
         return { key: record.id, cells: [
-          { key: 'title', content: <Button onClick={() => setSelectedId(record.id)}>{record.title}</Button> },
-          { key: 'status', content: model.status }, { key: 'owners', content: model.names.join(', ') },
-          { key: 'updated', content: displayDate(model.updatedAt) },
+          { key: record.title, content: <Stack space="space.050"><Button onClick={() => setSelectedId(record.id)}>
+            {record.title}</Button>{record.originIssueKey && <Text>{record.originIssueKey}</Text>}</Stack> },
+          { key: model.status, content: <Status record={record} model={model} /> },
+          { key: model.names.join(', '), content: <People record={record} /> },
+          { key: model.updatedAt, content: displayDate(model.updatedAt) },
         ] }; })} />}
     {selectedId && <Stack space="space.150"><Heading size="small">Request details</Heading>
       {selected.loading && <Spinner />}
@@ -445,12 +476,16 @@ export function ApprovalsView({ records, actorId, onOpen }) {
   const pending = records.map((record) => ({ record, model: requestModel(record, actorId) }))
     .filter(({ model }) => model.decisionPending);
   return <Stack space="space.200">
-    <Heading size="medium">Your actions</Heading>
-    {pending.length === 0 && <Text>You are up to date. No participation decisions are waiting for you.</Text>}
-    {pending.map(({ record, model }) => <Stack key={record.id} space="space.050">
-      <Heading size="small">{record.title}</Heading>
-      <Text>{model.action} · {record.summary}</Text>
-      <Button onClick={() => onOpen(record.id)}>Open request</Button>
-    </Stack>)}
+    <Heading size="medium">Participation inbox</Heading>
+    <Text>Review the scope, choose your dataset and confirm only when it is correct.</Text>
+    {pending.length === 0 && <Surface><Text>You are up to date. No participation decisions are waiting for you.</Text></Surface>}
+    {pending.map(({ record, model }) => <Surface key={record.id}><Stack space="space.100">
+      <Inline shouldWrap alignBlock="center" space="space.100"><Heading size="small">{record.title}</Heading>
+        <Lozenge appearance="warning">Action needed</Lozenge></Inline>
+      <Text>{record.summary}</Text>
+      <Inline shouldWrap alignBlock="center" space="space.100"><People record={record} />
+        <Text>{model.action}</Text></Inline>
+      <Button appearance="primary" onClick={() => onOpen(record.id)}>Review and participate</Button>
+    </Stack></Surface>)}
   </Stack>;
 }
