@@ -14,6 +14,7 @@ const node = (tag, value, className) => {
   if (className) result.className = className;
   return result;
 };
+const badge = (label, tone) => node('span', label, `status-pill ${tone}`);
 const report = (value, error = false) => {
   $('message').textContent = value; $('message').className = error ? 'error' : '';
   show('message', Boolean(value));
@@ -41,12 +42,19 @@ async function refreshList() {
     const list = $('dataset-list'); list.replaceChildren();
     if (!state.datasets.length) list.append(node('p', 'No datasets registered for your account.'));
     for (const dataset of state.datasets) {
-      const card = node('section', '', 'card');
-      card.append(node('h3', dataset.name));
+      const card = node('section', '', 'card dataset-card');
+      const heading = node('div', '', 'dataset-heading');
+      heading.append(node('h3', dataset.name), badge(dataset.status === 'active' ? 'Active' : 'Archived',
+        dataset.status === 'active' ? 'ready' : 'muted'));
+      card.append(heading);
       const available = await hasSnapshot(state.accountId, dataset.id, dataset.currentVersion);
-      card.append(node('p', `${TYPES[dataset.type]?.label || dataset.type} · ${dataset.status} · version ${dataset.currentVersion}`));
-      card.append(node('p', available ? 'Snapshot available in this browser' : 'Local snapshot needs restoration before computation'));
-      const button = node('button', 'View details'); button.type = 'button';
+      const meta = node('div', '', 'dataset-meta');
+      meta.append(node('span', TYPES[dataset.type]?.label || dataset.type),
+        node('span', `Version ${dataset.currentVersion}`));
+      card.append(meta);
+      card.append(badge(available ? 'Snapshot ready in this browser' : 'Restore snapshot before use',
+        available ? 'ready' : 'caution'));
+      const button = node('button', 'Manage dataset'); button.type = 'button';
       button.onclick = () => details(dataset.id); card.append(button); list.append(card);
     }
     report('');
@@ -58,16 +66,24 @@ async function details(id) {
     const dataset = await invoke('datasetRead', { id });
     state.target = dataset;
     const area = $('details'); area.replaceChildren();
-    area.append(node('h3', dataset.name));
-    area.append(node('p', dataset.description || 'No description.'));
-    area.append(node('p', `Status: ${dataset.status}`));
+    const heading = node('div', '', 'dataset-heading');
+    heading.append(node('h3', dataset.name), badge(dataset.status === 'active' ? 'Active' : 'Archived',
+      dataset.status === 'active' ? 'ready' : 'muted'));
+    area.append(heading);
+    if (dataset.description) area.append(node('p', dataset.description));
     for (const version of dataset.versions) {
-      const card = node('section', '', 'card');
-      card.append(node('h4', `Version ${version.version} · ${new Date(version.createdAt).toLocaleString()}`));
-      card.append(node('p', `${version.recordCount} rows · ${version.selectedCount} selected for comparison`));
-      card.append(node('p', `Comparison field: ${version.comparisonFields.join(', ')}`));
-      card.append(node('p', await hasSnapshot(state.accountId, dataset.id, version.version)
-        ? 'Available in this browser' : 'Restore the original CSV and recovery file below when this version is needed.'));
+      const card = node('section', '', 'card version-card');
+      const versionHeading = node('div', '', 'dataset-heading');
+      versionHeading.append(node('h4', `Version ${version.version}`),
+        node('span', new Date(version.createdAt).toLocaleString(), 'subtle'));
+      card.append(versionHeading);
+      const meta = node('div', '', 'dataset-meta');
+      meta.append(node('span', `${version.recordCount} rows`),
+        node('span', `${version.selectedCount} selected`),
+        node('span', `Compare: ${version.comparisonFields.join(', ')}`));
+      card.append(meta);
+      const available = await hasSnapshot(state.accountId, dataset.id, version.version);
+      card.append(badge(available ? 'Available locally' : 'Restore to use', available ? 'ready' : 'caution'));
       const technical = document.createElement('details');
       technical.append(node('summary', 'Technical version details'));
       technical.append(node('p', `Selection: ${version.selectionRule}`));

@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
-import { Button, Heading, Link, SectionMessage, Select, Stack, Text, TextArea, Textfield } from '@forge/react';
+import { Button, Heading, Inline, Link, Lozenge, SectionMessage, Select, Stack, Text, TextArea, Textfield } from '@forge/react';
 import { invoke } from '@forge/bridge';
 import { findingModel } from './finding-model.js';
 import { displayDate } from './request-model.js';
+import { Surface } from './design.jsx';
 
 const label = (record, id) => record.participantProfiles?.[id] || 'Data owner';
 
@@ -47,20 +48,22 @@ export function FindingPanel({ record, actorId, onChanged }) {
     finally { setBusy(false); }
   }
   return <Stack space="space.150">
-    <SectionMessage appearance={finding.appearance} title={finding.outcome}>
-      <Text>{finding.implication}</Text>
-    </SectionMessage>
-    <Text>Verified: {record.purpose}</Text>
-    <Text>Participants: {record.contributors.map((item) => label(record, item.accountId)).join(' and ')}</Text>
-    <Text>Next: {finding.nextAction}</Text>
-    <Text>Completed {displayDate(record.execution.completedAt)}</Text>
-    {record.operation === 'matched_references' && <Stack space="space.050">
+    <Surface><Stack space="space.100">
+      <Inline shouldWrap alignBlock="center" space="space.100"><Heading size="small">Verification finding</Heading>
+        <Lozenge appearance={finding.appearance === 'warning' ? 'warning' : 'information'}>{finding.outcome}</Lozenge></Inline>
+      <SectionMessage appearance={finding.appearance}><Text>{finding.implication}</Text></SectionMessage>
+      <Text>{record.purpose}</Text>
+      <Text>Completed {displayDate(record.execution.completedAt)} · {record.contributors.map((item) =>
+        label(record, item.accountId)).join(' and ')}</Text>
+      <Text>Next: {finding.nextAction}</Text>
+    </Stack></Surface>
+    {record.operation === 'matched_references' && <Surface><Stack space="space.050">
       <Heading size="small">Computing owner’s matched references</Heading>
       {(record.execution.result.references || []).length
         ? record.execution.result.references.map((reference) => <Text key={reference}>{reference}</Text>)
         : <Text>No matching references.</Text>}
       <Text>These references identify rows in the computing owner’s dataset only. They do not identify the responding owner’s rows.</Text>
-    </Stack>}
+    </Stack></Surface>}
     {record.policies?.map((policy) => <Link key={policy.url} href={policy.url}>
       {policy.title} · version {policy.version}</Link>)}
     {record.originIssueKey && <Link href={`/browse/${record.originIssueKey}`}>Origin: {record.originIssueKey}</Link>}
