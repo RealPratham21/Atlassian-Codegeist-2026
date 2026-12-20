@@ -3,7 +3,7 @@ import ForgeReconciler, {
   Box, Button, DonutChart, Frame, Heading, Image, Inline, LineChart, Link, Lozenge, SectionMessage,
   Stack, Tab, TabList, TabPanel, Tabs, Text,
 } from '@forge/react';
-import { invoke, view } from '@forge/bridge';
+import { events, invoke, view } from '@forge/bridge';
 import { useBackend, useRefreshOnAppEvent, useRefreshOnFocus, useVisiblePolling } from './api.js';
 import { ErrorView, LoadingView } from './components.jsx';
 import { ApprovalsView, RequestsView } from './collaboration.jsx';
@@ -62,7 +62,7 @@ function Audit({ onOpen }) {
   </Stack>;
 }
 
-function Overview({ context, requests, datasets, datasetError, onOpen, onNew, onAsk }) {
+function Overview({ context, requests, datasets, datasetError, onOpen, onNew, onDatasets, onAsk }) {
   const dashboard = dashboardModel(requests, context.user.accountId);
   const chart = (items) => items.map((item) => ({ label: item.label, value: item.value, type: item.label }));
   const statusColors = [{ key: 'Draft', value: '#8590A2' }, { key: 'Waiting for owners', value: '#E2B203' },
@@ -76,6 +76,12 @@ function Overview({ context, requests, datasets, datasetError, onOpen, onNew, on
         <Text>Confidential collaborations and the work that needs your attention.</Text></Stack>
       <Button appearance="primary" onClick={onNew}>Create verification</Button>
     </Inline>
+    {datasets && !datasets.some((item) => item.status === 'active') && <Surface><Stack space="space.100">
+      <Heading size="small">Start with your private dataset</Heading>
+      <Text>Register your CSV and keep its recovery JSON. Then open a Jira work item to start a verification, or create one here.</Text>
+      <Inline shouldWrap space="space.100"><Button appearance="primary" onClick={onDatasets}>Register dataset</Button>
+        <Button onClick={onNew}>Create a request first</Button></Inline>
+    </Stack></Surface>}
     <Inline space="space.150" shouldWrap alignBlock="stretch">
       <StatTile label="Active requests" value={dashboard.active.length} detail="Including drafts" />
       <StatTile label="Your pending actions" value={dashboard.pending.length} detail="Requests needing your step" />
@@ -170,6 +176,18 @@ function Workspace() {
   useRefreshOnFocus(requests.reload);
   useRefreshOnAppEvent('private-match-request-changed', requests.reload);
   useRefreshOnAppEvent('private-match-dataset-changed', datasets.reload);
+  useEffect(() => {
+    let active = true;
+    let subscription;
+    // The local dataset Frame can guide the owner to the next workspace step
+    // without a new resolver call or a hard-coded Jira URL.
+    events.on('private-match-open-requests', () => {
+      if (active) setTab(1);
+    }).then((value) => {
+      if (active) subscription = value; else value.unsubscribe();
+    }).catch(() => {});
+    return () => { active = false; subscription?.unsubscribe(); };
+  }, []);
   useVisiblePolling(requests.reload, (requests.data || []).some((record) =>
     record.status !== 'draft' && !requestModel(record, data?.user?.accountId).closed &&
     !requestModel(record, data?.user?.accountId).completed));
@@ -199,6 +217,7 @@ function Workspace() {
       <TabPanel><Overview context={data} requests={requests.data || []} datasets={datasets.data}
         datasetError={datasets.error} onOpen={openRequest}
         onNew={() => { setCreateSignal((value) => value + 1); setTab(1); }}
+        onDatasets={() => setTab(2)}
         onAsk={() => askRovo('What Private Match actions need my attention? Use my current requests and give direct links.')} /></TabPanel>
       <TabPanel><Stack space="space.150"><Button onClick={() => askRovo('Help me prepare a confidential verification request. Ask only for missing essentials, then prepare a reviewable draft proposal.')}>
         Help prepare a request</Button>

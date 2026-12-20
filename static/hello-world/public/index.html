@@ -4,15 +4,21 @@
 <body>
   <main>
     <header class="page-heading"><img class="brand-mark" src="%PUBLIC_URL%/private-match-logo.png" alt="" aria-hidden="true"><div><h2>Datasets</h2><p>Your registered datasets and private browser snapshots</p></div></header>
+    <section class="card next-step-card" aria-live="polite">
+      <div class="dataset-heading"><h3>Next step</h3><span id="journey-badge" class="status-pill caution">Setup needed</span></div>
+      <p id="journey-message">Checking your local data…</p>
+      <button id="go-requests" type="button" hidden>Open verification requests</button>
+    </section>
     <section class="card vault-card">
-      <h3>Local encrypted vault</h3>
-      <p>Unlock once per browser session to let your approved verifications run. Keep your original CSV and recovery file as backups.</p>
+      <div class="dataset-heading"><h3>1. Unlock your private data</h3><span id="vault-badge" class="status-pill caution">Locked</span></div>
+      <p id="vault-help">Enter a passphrase of at least 12 characters. Use the same passphrase when you return to this browser. Your CSV stays encrypted here; keep the original CSV and recovery JSON as backups.</p>
       <label>Vault passphrase <input id="vault-passphrase" type="password" minlength="12" autocomplete="off"></label>
       <button id="vault-unlock" type="button">Unlock local vault</button>
       <div id="vault-status" role="status" aria-live="polite"></div>
     </section>
     <div id="message" role="status" hidden></div>
-    <button id="register" type="button">Register dataset</button>
+    <div class="section-heading"><h3>2. Prepare a dataset</h3><button id="register" type="button" disabled>Register dataset</button></div>
+    <p id="register-gate" class="subtle">Unlock the vault above before choosing a CSV.</p>
     <div id="dataset-list"></div>
     <section id="detail-panel" hidden>
       <h2>Dataset details</h2><div id="details"></div>
@@ -31,6 +37,12 @@
     </section>
     <section id="register-panel" class="card" hidden>
       <h2 id="form-heading">Register dataset</h2>
+      <ol class="registration-steps" aria-label="Registration progress">
+        <li id="step-file" class="current">Choose a CSV and map columns</li>
+        <li id="step-validate">Validate the selected rows</li>
+        <li id="step-backup">Download the private recovery JSON</li>
+        <li id="step-save">Save the dataset and encrypted browser copy</li>
+      </ol>
       <form id="register-form">
         <label>Name <input id="name" maxlength="100" required></label>
         <label>Description <textarea id="description" maxlength="300"></textarea></label>
@@ -50,16 +62,17 @@
         <section id="validation-panel" hidden>
           <h3>Local validation</h3><div id="validation"></div>
           <p>Masked preview of up to five selected records:</p><ul id="preview"></ul>
-          <p>Download the private recovery file and keep it with your original CSV. Losing it prevents later snapshot verification. It contains a secret key.</p>
-          <button id="download-recovery" type="button">Download private recovery file</button>
+          <p>This JSON is a private backup for this exact CSV; it contains a secret key. Download it before saving. Downloading alone does not register the dataset.</p>
+          <button id="download-recovery" type="button">Download recovery JSON</button>
         </section>
-        <div class="actions"><button id="save" type="submit" disabled>Register dataset metadata</button><button id="cancel" type="button">Cancel</button></div>
+        <div class="actions"><button id="save" type="submit" disabled>Save dataset and browser copy</button><button id="cancel" type="button">Cancel</button></div>
+        <div id="registration-status" role="status" aria-live="polite" hidden></div>
       </form>
     </section>
     <section id="execution-panel" class="card">
-      <h2>Private verification</h2>
-      <p>Approved requests continue automatically while each owner’s browser is open and its local vault is unlocked.</p>
-      <button id="execution-refresh" type="button">Check now</button>
+      <h2>3. Complete private verification</h2>
+      <p id="execution-help">After both owners confirm a request, each owner opens this view and unlocks their own vault. Private steps resume here when that owner’s browser is available.</p>
+      <button id="execution-refresh" type="button">Check for next step</button>
       <div id="execution-list"></div>
       <div id="execution-status" role="status" aria-live="polite"></div>
     </section>

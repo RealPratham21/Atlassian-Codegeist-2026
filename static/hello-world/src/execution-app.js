@@ -176,6 +176,16 @@ async function refresh() {
   const records = await invoke('collaborationSummaries');
   area.replaceChildren();
   const relevant = records.filter((record) => isActiveVerification(record, state.accountId));
+  // Share only a small local UI signal with the dataset guide. The request
+  // summary has already been read for execution; this adds no backend work.
+  const needsParticipation = relevant.some((record) =>
+    ['awaiting_contributions', 'awaiting_approvals'].includes(record.status) &&
+    record.contributors.some((owner) => owner.accountId === state.accountId && !owner.confirmed));
+  const hasAuthorizedStep = relevant.some((record) => record.status === 'authorized');
+  window.dispatchEvent(new CustomEvent('private-match-verification-state', {
+    detail: { kind: needsParticipation ? 'participate' : hasAuthorizedStep ? 'compute'
+      : relevant.length ? 'waiting' : null },
+  }));
   if (!relevant.length) area.append(element('p', 'No private verifications need this account right now.'));
   const version = relevant.map((record) => `${record.id}:${record.changeNumber}`).join('|');
   state.pollDelay = version === state.lastVersion ? Math.min(state.pollDelay * 2, 120000) : 15000;

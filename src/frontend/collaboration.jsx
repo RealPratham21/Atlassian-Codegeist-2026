@@ -333,6 +333,10 @@ export function RequestDetails({ record, actorId, onChanged, onDatasets, compact
   const owner = record.contributors.find((item) => item.accountId === actorId);
   const isInitiator = record.initiatorAccountId === actorId;
   const confirmedCount = record.contributors.filter((item) => item.confirmed ?? Boolean(item.approval)).length;
+  const stage = model.completed ? 4 : record.status === 'authorized' ? 3
+    : record.status === 'draft' ? 1 : 2;
+  const stageLabel = ['Request created', 'Owners choose and confirm datasets',
+    'Private verification runs in each browser', 'Authorized finding and review'][stage - 1];
   return <Stack space="space.200">
     <Surface><Stack space="space.150">
       <Inline shouldWrap alignBlock="center" space="space.100">
@@ -341,6 +345,7 @@ export function RequestDetails({ record, actorId, onChanged, onDatasets, compact
       <Text>{record.summary}</Text>
       <Inline shouldWrap alignBlock="center" space="space.100"><People record={record} />
         {model.origin && <Text>Linked work item: {model.origin}</Text>}</Inline>
+      {!model.closed && <Text>Stage {stage} of 4 · {stageLabel}</Text>}
       {!model.closed && !model.completed && <Stack space="space.050">
         <Text>{confirmedCount} of {record.contributors.length} data owners confirmed</Text>
         <ProgressBar value={confirmedCount / Math.max(1, record.contributors.length)}
