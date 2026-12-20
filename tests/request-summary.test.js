@@ -23,9 +23,14 @@ function fakeKvs() {
       const operations = [];
       const chain = { set(key, value) { operations.push(['set', key, value]); return chain; },
         delete(key) { operations.push(['delete', key]); return chain; },
-        async execute() { for (const [type, key, value] of operations) {
-          if (type === 'set') values.set(key, value); else values.delete(key);
-        } } };
+        async execute() {
+          const keys = new Set();
+          for (const [type, key, value] of operations) {
+            if (keys.has(key)) throw new Error('Duplicate key found in request');
+            keys.add(key);
+            if (type === 'set') values.set(key, value); else values.delete(key);
+          }
+        } };
       return chain;
     },
     query: () => { let prefix = '';
@@ -60,4 +65,16 @@ test('listing current member projections does not read every full request', asyn
   assert.equal(entries.length, 1);
   assert.equal(entries[0].summary.execution.result, undefined);
   assert.equal(fake.reads, 0);
+});
+
+test('one person with several request roles produces one transaction key', async () => {
+  const fake = fakeKvs();
+  const store = createCollaborationStore({ kvs: fake.kvs, summarize: requestSummary });
+  const roles = ['daniel', 'emma', 'daniel', 'daniel'];
+  await store.create(record, roles);
+  const updated = { ...record, changeNumber: 2, status: 'authorized' };
+  await store.update(record, updated, roles, roles);
+  assert.equal((await store.summariesFor('daniel')).length, 1);
+  assert.equal((await store.summariesFor('emma')).length, 1);
+  assert.equal(fake.values.size, 3);
 });
