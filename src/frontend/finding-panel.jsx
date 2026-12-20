@@ -7,6 +7,40 @@ import { Surface } from './design.jsx';
 
 const label = (record, id) => record.participantProfiles?.[id] || 'Data owner';
 
+// The exact permitted result is shared by Request details and the Findings
+// tab. It is rendered only from a user-authorized full request read; list
+// projections intentionally contain counts, never matched references.
+export function AuthorizedResult({ record }) {
+  const result = record.execution?.result;
+  if (!result) return <Text>The result is restricted to named recipients.</Text>;
+  const references = result.references || [];
+  return <Surface><Stack space="space.100">
+    <Heading size="small">Authorized result</Heading>
+    {record.operation === 'overlap' && <Text>{result.overlap ? 'Overlap detected' : 'No overlap detected'}</Text>}
+    {record.operation === 'cardinality' && <Text>{result.count} matching identifiers</Text>}
+    {record.operation === 'matched_references' && <>
+      <Text>{result.count} matching identifiers · {references.length} computing-owner record references</Text>
+      <Heading size="small">Matching references</Heading>
+      {references.length ? references.map((reference) => <Text key={reference}>{reference}</Text>)
+        : <Text>No matching references.</Text>}
+      <Text>These identify rows in the computing owner’s dataset only. The responding owner’s rows are not disclosed.</Text>
+    </>}
+  </Stack></Surface>;
+}
+
+export function EvidenceFacts({ record }) {
+  const evidence = record.evidence;
+  if (!evidence) return <Text>Evidence details are unavailable for this verification.</Text>;
+  return <Stack space="space.050">
+    <Heading size="small">Verification evidence</Heading>
+    <Text>Evidence version {evidence.version} · scope revision {evidence.revision}</Text>
+    <Text>Completed {displayDate(evidence.completedAt)} · output {evidence.disclosure?.permittedOutput || record.operation}</Text>
+    {(evidence.participants || []).map((item) => <Text key={item.accountId}>
+      {label(record, item.accountId)} · dataset version {item.contribution?.version ?? 'unavailable'}</Text>)}
+    {evidence.outcomeSource && <Text>{evidence.outcomeSource}</Text>}
+  </Stack>;
+}
+
 export function FindingPanel({ record, actorId, onChanged }) {
   const finding = findingModel(record);
   const [showEvidence, setShowEvidence] = useState(false);
@@ -57,13 +91,7 @@ export function FindingPanel({ record, actorId, onChanged }) {
         label(record, item.accountId)).join(' and ')}</Text>
       <Text>Next: {finding.nextAction}</Text>
     </Stack></Surface>
-    {record.operation === 'matched_references' && <Surface><Stack space="space.050">
-      <Heading size="small">Computing owner’s matched references</Heading>
-      {(record.execution.result.references || []).length
-        ? record.execution.result.references.map((reference) => <Text key={reference}>{reference}</Text>)
-        : <Text>No matching references.</Text>}
-      <Text>These references identify rows in the computing owner’s dataset only. They do not identify the responding owner’s rows.</Text>
-    </Stack></Surface>}
+    <AuthorizedResult record={record} />
     {record.policies?.map((policy) => <Link key={policy.url} href={policy.url}>
       {policy.title} · version {policy.version}</Link>)}
     {record.originIssueKey && <Link href={`/browse/${record.originIssueKey}`}>Origin: {record.originIssueKey}</Link>}
