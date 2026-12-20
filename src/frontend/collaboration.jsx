@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Button, DynamicTable, Frame, Heading, Inline, Link, Lozenge, ProgressBar, SectionMessage,
+import { Box, Button, DynamicTable, Frame, Heading, Inline, Link, Lozenge, ProgressBar, SectionMessage,
   Select, Spinner, Stack, Text, TextArea, Textfield, UserPicker } from '@forge/react';
 import { events, invoke } from '@forge/bridge';
 import { displayDate, requestModel } from './request-model.js';
@@ -370,7 +370,8 @@ export function RequestDetails({ record, actorId, onChanged, onDatasets, compact
     {model.completed && <FindingPanel record={record} actorId={actorId} onChanged={onChanged} />}
     {!model.completed && !model.closed && record.status === 'authorized' &&
       <Text>Each owner’s browser continues its private step when the local vault is unlocked.</Text>}
-    <Button onClick={() => setShowScope(!showScope)}>{showScope ? 'Hide scope and policies' : 'Review scope and policies'}</Button>
+    <Inline><Button appearance="subtle" onClick={() => setShowScope(!showScope)}>
+      {showScope ? 'Hide scope and policies' : 'Review scope and policies'}</Button></Inline>
     {showScope && <Stack space="space.100">
       <Text>Purpose: {record.purpose}</Text>
       <Text>Result: {record.operation === 'overlap' ? 'Overlap indicator' : record.operation === 'cardinality'
@@ -413,20 +414,29 @@ export function RequestDetails({ record, actorId, onChanged, onDatasets, compact
           { id: record.id, expectedChangeNumber: record.changeNumber })}>Cancel request</Button>
       </Stack>}
     </>}
-    <Button onClick={() => setShowHistory(!showHistory)}>{showHistory ? 'Hide activity' : 'Show activity'}</Button>
+    <Inline><Button appearance="subtle" onClick={() => setShowHistory(!showHistory)}>
+      {showHistory ? 'Hide activity' : 'Show activity'}</Button></Inline>
     {showHistory && record.activity.map((item, index) => <Text key={index}>
       {displayDate(item.at)} · {labelFor(record, item.actorAccountId)} · {item.type.replaceAll('_', ' ')}</Text>)}
     <Notice message={action.message} error={action.error} />
   </Stack>;
 }
 
-export function RequestsView({ records, actorId, onChanged, onDatasets, focusId, createSignal = 0 }) {
+export function RequestsView({ records, actorId, onChanged, onDatasets, focusId, focusToken = 0,
+  createSignal = 0, onPrepare }) {
   const [creating, setCreating] = useState(false);
   const [selectedId, setSelectedId] = useState(null);
   const [filter, setFilter] = useState('all');
   const [search, setSearch] = useState('');
-  useEffect(() => { if (focusId) setSelectedId(focusId); }, [focusId]);
-  useEffect(() => { if (createSignal) setCreating(true); }, [createSignal]);
+  const filterOptions = [{ label: 'All requests', value: 'all' }, { label: 'Active', value: 'active' },
+    { label: 'Completed', value: 'completed' }, { label: 'Created by me', value: 'created' },
+    { label: 'Shared with me', value: 'received' }];
+  useEffect(() => {
+    if (focusId) { setCreating(false); setSelectedId(focusId); }
+  }, [focusId, focusToken]);
+  useEffect(() => {
+    if (createSignal) { setSelectedId(null); setCreating(true); }
+  }, [createSignal]);
   const visible = records.filter((record) => (filter === 'all' ||
     (filter === 'created' && record.initiatorAccountId === actorId) ||
     (filter === 'received' && record.initiatorAccountId !== actorId) ||
@@ -440,18 +450,23 @@ export function RequestsView({ records, actorId, onChanged, onDatasets, focusId,
     if (summary && selected.data && summary.changeNumber > selected.data.changeNumber) selected.reload();
   }, [records, selectedId, selected.data?.changeNumber, selected.reload]);
   async function changed(record) { await Promise.all([selected.reload(record), onChanged?.()]); }
-  return <Stack space="space.250">
-    <SectionTitle title="Verification requests" action={<Button appearance="primary" onClick={() => setCreating(!creating)}>
-      {creating ? 'Close form' : 'Create verification'}</Button>} />
+  return <Stack space="space.200">
+    <SectionTitle title={selectedId ? 'Request details' : 'Verification requests'} action={selectedId
+      ? <Button onClick={() => setSelectedId(null)}>All requests</Button>
+      : <Inline shouldWrap space="space.100">
+        <Button appearance="subtle" onClick={onPrepare}>Help prepare</Button>
+        <Button appearance="primary" onClick={() => setCreating(!creating)}>
+          {creating ? 'Close form' : 'Create verification'}</Button>
+      </Inline>} />
     {creating && <RequestForm actorId={actorId} onDatasets={onDatasets}
       onCreated={(record) => { setCreating(false); setSelectedId(record.id); onChanged(); }} />}
+    {!selectedId && <>
     <Inline shouldWrap space="space.150" alignBlock="center">
-      <Textfield value={search} onChange={(event) => setSearch(event.target.value)}
-        placeholder="Search requests or participants" aria-label="Search verification requests" />
-      <Select options={[{ label: 'All requests', value: 'all' }, { label: 'Active', value: 'active' },
-        { label: 'Completed', value: 'completed' }, { label: 'Created by me', value: 'created' },
-        { label: 'Shared with me', value: 'received' }]}
-        value={{ label: filter, value: filter }} onChange={(option) => setFilter(valueOf(option))} />
+      <Box xcss={{ width: '320px', maxWidth: '100%' }}><Textfield value={search} onChange={(event) => setSearch(event.target.value)}
+        placeholder="Search requests or participants" aria-label="Search verification requests" /></Box>
+      <Box xcss={{ width: '220px', maxWidth: '100%' }}><Select options={filterOptions}
+        value={filterOptions.find((option) => option.value === filter)}
+        onChange={(option) => setFilter(valueOf(option))} /></Box>
       <Text>{visible.length} shown</Text>
     </Inline>
     {visible.length === 0 && <Surface><Text>{records.length
@@ -461,13 +476,16 @@ export function RequestsView({ records, actorId, onChanged, onDatasets, focusId,
       { key: 'updated', content: 'Updated', isSortable: true }] }}
       rows={visible.map((record) => { const model = requestModel(record, actorId);
         return { key: record.id, cells: [
-          { key: record.title, content: <Stack space="space.050"><Button onClick={() => setSelectedId(record.id)}>
+          { key: record.title, content: <Stack space="space.050"><Button onClick={() => {
+            setCreating(false); setSelectedId(record.id);
+          }}>
             {record.title}</Button>{record.originIssueKey && <Text>{record.originIssueKey}</Text>}</Stack> },
           { key: model.status, content: <Status record={record} model={model} /> },
           { key: model.names.join(', '), content: <People record={record} /> },
           { key: model.updatedAt, content: displayDate(model.updatedAt) },
         ] }; })} />}
-    {selectedId && <Stack space="space.150"><Heading size="small">Request details</Heading>
+    </>}
+    {selectedId && <Stack space="space.150">
       {selected.loading && <Spinner />}
       {selected.error && <SectionMessage appearance="error"><Text>{selected.error}</Text>
         <Button onClick={() => selected.reload()}>Retry</Button></SectionMessage>}

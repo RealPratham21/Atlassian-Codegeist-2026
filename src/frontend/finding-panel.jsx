@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Button, Heading, Inline, Link, Lozenge, SectionMessage, Select, Stack, Text, TextArea, Textfield } from '@forge/react';
+import { Box, Button, Heading, Inline, Link, Lozenge, SectionMessage, Select, Stack, Text, TextArea, Textfield } from '@forge/react';
 import { invoke } from '@forge/bridge';
 import { findingModel } from './finding-model.js';
 import { displayDate } from './request-model.js';
@@ -10,11 +10,11 @@ const label = (record, id) => record.participantProfiles?.[id] || 'Data owner';
 // The exact permitted result is shared by Request details and the Findings
 // tab. It is rendered only from a user-authorized full request read; list
 // projections intentionally contain counts, never matched references.
-export function AuthorizedResult({ record }) {
+export function AuthorizedResult({ record, contained = false }) {
   const result = record.execution?.result;
   if (!result) return <Text>The result is restricted to named recipients.</Text>;
   const references = result.references || [];
-  return <Surface><Stack space="space.100">
+  const content = <Stack space="space.100">
     <Heading size="small">Authorized result</Heading>
     {record.operation === 'overlap' && <Text>{result.overlap ? 'Overlap detected' : 'No overlap detected'}</Text>}
     {record.operation === 'cardinality' && <Text>{result.count} matching identifiers</Text>}
@@ -25,7 +25,8 @@ export function AuthorizedResult({ record }) {
         : <Text>No matching references.</Text>}
       <Text>These identify rows in the computing owner’s dataset only. The responding owner’s rows are not disclosed.</Text>
     </>}
-  </Stack></Surface>;
+  </Stack>;
+  return contained ? content : <Surface>{content}</Surface>;
 }
 
 export function EvidenceFacts({ record }) {
@@ -34,7 +35,9 @@ export function EvidenceFacts({ record }) {
   return <Stack space="space.050">
     <Heading size="small">Verification evidence</Heading>
     <Text>Evidence version {evidence.version} · scope revision {evidence.revision}</Text>
-    <Text>Completed {displayDate(evidence.completedAt)} · output {evidence.disclosure?.permittedOutput || record.operation}</Text>
+    <Text>Completed {displayDate(evidence.completedAt)} · {record.operation === 'matched_references'
+      ? 'Computing-owner matched references' : record.operation === 'cardinality'
+        ? 'Matching identifier count' : 'Overlap result'}</Text>
     {(evidence.participants || []).map((item) => <Text key={item.accountId}>
       {label(record, item.accountId)} · dataset version {item.contribution?.version ?? 'unavailable'}</Text>)}
     {evidence.outcomeSource && <Text>{evidence.outcomeSource}</Text>}
@@ -92,10 +95,10 @@ export function FindingPanel({ record, actorId, onChanged }) {
       <Text>Next: {finding.nextAction}</Text>
     </Stack></Surface>
     <AuthorizedResult record={record} />
-    {record.policies?.map((policy) => <Link key={policy.url} href={policy.url}>
-      {policy.title} · version {policy.version}</Link>)}
-    {record.originIssueKey && <Link href={`/browse/${record.originIssueKey}`}>Origin: {record.originIssueKey}</Link>}
-    <Button onClick={() => setShowEvidence(!showEvidence)}>{showEvidence ? 'Hide evidence' : 'View evidence'}</Button>
+    <Inline shouldWrap space="space.100">
+      <Button onClick={() => setShowEvidence(!showEvidence)}>{showEvidence ? 'Hide evidence' : 'View evidence'}</Button>
+      {record.originIssueKey && <Link href={`/browse/${record.originIssueKey}`}>Source issue {record.originIssueKey}</Link>}
+    </Inline>
     {showEvidence && evidence && <Stack space="space.100">
       <Heading size="small">Verification evidence · version {evidence.version}</Heading>
       <Text>Scope revision {evidence.revision}</Text>
@@ -107,7 +110,8 @@ export function FindingPanel({ record, actorId, onChanged }) {
         {label(record, item.accountId)} approved {displayDate(item.approvedAt)} · dataset version {item.contribution.version}
       </Text>)}
       <Text>{evidence.outcomeSource}</Text>
-      <Button onClick={() => setShowTechnical(!showTechnical)}>{showTechnical ? 'Hide technical scope' : 'Technical scope'}</Button>
+      <Inline><Button appearance="subtle" onClick={() => setShowTechnical(!showTechnical)}>
+        {showTechnical ? 'Hide technical scope' : 'Technical scope'}</Button></Inline>
       {showTechnical && <Stack space="space.050">
         <Text>Request ID: {evidence.requestId}</Text>
         <Text>Protocol: {evidence.protocol.name}</Text>
@@ -124,28 +128,36 @@ export function FindingPanel({ record, actorId, onChanged }) {
         </Text>)}
       </Stack>}
     </Stack>}
+    <Stack space="space.050">
+      <Heading size="small">Related policies</Heading>
+      {record.policies?.map((policy) => <Link key={policy.url} href={policy.url}>
+        {policy.title} · version {policy.version}</Link>)}
+    </Stack>
     {(record.reviewDecisions || []).map((item) => <Text key={item.version}>
       Review {item.version} · {item.decision.replaceAll('_', ' ')} · {displayDate(item.at)}
       {item.note ? ` · ${item.note}` : ''}</Text>)}
     {(record.reviewLinks || []).map((item) => <Link key={item.issueKey} href={`/browse/${item.issueKey}`}>
       Restricted review: {item.issueKey}</Link>)}
-    {record.originIssueKey && record.initiatorAccountId === actorId && <Button isDisabled={busy || record.jiraPublication?.status === 'published'}
+    {record.originIssueKey && record.initiatorAccountId === actorId && <Inline><Button isDisabled={busy || record.jiraPublication?.status === 'published'}
       onClick={() => otherAction('collaborationPublishSummary')}>
       {record.jiraPublication?.status === 'published' ? 'Safe Jira summary published' : 'Publish safe summary to source issue'}
-    </Button>}
-    {canReview && <Stack space="space.100">
+    </Button></Inline>}
+    {canReview && <Surface><Stack space="space.100">
       <Heading size="small">Record a review decision</Heading>
-      <Select options={[{ label: 'Investigate', value: 'investigate' },
+      <Box xcss={{ width: '320px', maxWidth: '100%' }}><Select options={[{ label: 'Investigate', value: 'investigate' },
         { label: 'Need more information', value: 'needs_information' },
         { label: 'Reviewed; no further action', value: 'reviewed_no_action' }]}
-      value={{ label: decision.replaceAll('_', ' '), value: decision }} onChange={(value) => setDecision(value.value)} />
-      <TextArea value={note} onChange={(event) => setNote(event.target.value)} />
-      <Button isDisabled={busy} onClick={saveDecision}>Save decision</Button>
+      value={{ label: decision.replaceAll('_', ' '), value: decision }} onChange={(value) => setDecision(value.value)} /></Box>
+      <Box xcss={{ maxWidth: '640px' }}><TextArea value={note} onChange={(event) => setNote(event.target.value)} /></Box>
+      <Inline><Button isDisabled={busy} onClick={saveDecision}>Save decision</Button></Inline>
       <Text>Link an existing Jira work item with an issue security level for restricted follow-up. No finding is copied there.</Text>
-      <Textfield value={reviewIssueKey} onChange={(event) => setReviewIssueKey(event.target.value)} />
-      <Button isDisabled={busy || !reviewIssueKey} onClick={() => otherAction('collaborationLinkReviewIssue',
-        { issueKey: reviewIssueKey.trim().toUpperCase() })}>Link restricted review work item</Button>
+      <Inline shouldWrap space="space.100" alignBlock="center">
+        <Box xcss={{ width: '220px' }}><Textfield value={reviewIssueKey} onChange={(event) => setReviewIssueKey(event.target.value)}
+          placeholder="Jira issue key" aria-label="Restricted review Jira issue key" /></Box>
+        <Button isDisabled={busy || !reviewIssueKey} onClick={() => otherAction('collaborationLinkReviewIssue',
+          { issueKey: reviewIssueKey.trim().toUpperCase() })}>Link restricted review work item</Button>
+      </Inline>
       {message && <Text>{message}</Text>}
-    </Stack>}
+    </Stack></Surface>}
   </Stack>;
 }

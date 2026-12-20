@@ -27,7 +27,7 @@ function FindingDetail({ id, actorId }) {
     return <Text>This finding is no longer available to your account.</Text>;
   }
   return <Stack space="space.150">
-    <AuthorizedResult record={record} />
+    <AuthorizedResult record={record} contained />
     <EvidenceFacts record={record} />
     <Text>Detailed policy, technical scope and review controls remain in the request.</Text>
   </Stack>;
@@ -182,6 +182,7 @@ function Overview({ context, requests, datasets, datasetError, onOpen, onNew, on
 function Workspace() {
   const [tab, setTab] = useState(0);
   const [focusId, setFocusId] = useState(null);
+  const [focusToken, setFocusToken] = useState(0);
   const [createSignal, setCreateSignal] = useState(0);
   const [rovoError, setRovoError] = useState(null);
   useEffect(() => {
@@ -225,11 +226,21 @@ function Workspace() {
     if (previousTab.current !== null && tab !== 5) requests.reload(true);
     previousTab.current = tab;
   }, [tab, requests.reload]);
-  function openRequest(id) { setFocusId(id); setTab(1); }
-  return <Stack space="space.300">
-    <Inline alignBlock="center" space="space.100">
-      <Image src={brandMark} alt="Private Match logo" width={32} height={32} />
-      <Text>Confidential verification workspace</Text>
+  // Increment even when reopening the same request after returning to the list.
+  function openRequest(id) { setFocusId(id); setFocusToken((value) => value + 1); setTab(1); }
+  return <Box paddingInline="space.300" paddingBlockStart="space.200"><Stack space="space.200">
+    {/* The basic global-page layout leaves the product heading to the app.
+        Keep its image, name and descriptor together at the leading edge. */}
+    <Inline alignBlock="center" space="space.150">
+      {/* Image supplies auto inline margins in UI Kit. Constraining its own
+          column keeps it immediately beside the product name. */}
+      <Box xcss={{ width: '40px' }}>
+        <Image src={brandMark} alt="Private Match logo" width={40} height={40} />
+      </Box>
+      <Stack space="space.025">
+        <Heading size="large">Private Match</Heading>
+        <Text>Confidential verification workspace</Text>
+      </Stack>
     </Inline>
     {loading && <LoadingView />}
     {!loading && error && <ErrorView message={error} onRetry={reload} />}
@@ -244,22 +255,23 @@ function Workspace() {
         <Tab>Findings</Tab>
         <Tab>Audit Log</Tab>
       </TabList>
-      <TabPanel><Overview context={data} requests={requests.data || []} datasets={datasets.data}
+      <TabPanel><Box paddingBlockStart="space.200"><Overview context={data} requests={requests.data || []} datasets={datasets.data}
         datasetError={datasets.error} onOpen={openRequest}
         onNew={() => { setCreateSignal((value) => value + 1); setTab(1); }}
         onDatasets={() => setTab(2)}
-        onAsk={() => askRovo('What Private Match actions need my attention? Use my current requests and give direct links.')} /></TabPanel>
-      <TabPanel><Stack space="space.150"><Button onClick={() => askRovo('Help me prepare a confidential verification request. Ask only for missing essentials, then prepare a reviewable draft proposal.')}>
-        Help prepare a request</Button>
+        onAsk={() => askRovo('What Private Match actions need my attention? Use my current requests and give direct links.')} /></Box></TabPanel>
+      <TabPanel><Box paddingBlockStart="space.200"><Stack space="space.150">
         <RequestsView records={requests.data || []} actorId={data.user.accountId} onChanged={requests.reload}
-          onDatasets={() => setTab(2)} focusId={focusId} createSignal={createSignal} /></Stack></TabPanel>
-      <TabPanel>{tab === 2 && <Frame resource="dataset-manager" />}</TabPanel>
-      <TabPanel><ApprovalsView records={requests.data || []} actorId={data.user.accountId} onOpen={openRequest} /></TabPanel>
-      <TabPanel>{tab === 4 && <Findings records={requests.data || []} actorId={data.user.accountId} onOpen={openRequest}
-        onExplain={(id) => askRovo(`Explain my authorized finding for request ${id} and the next review step.`)} />}</TabPanel>
-      <TabPanel>{tab === 5 && <Audit onOpen={openRequest} />}</TabPanel>
+          onDatasets={() => setTab(2)} focusId={focusId} focusToken={focusToken} createSignal={createSignal}
+          onPrepare={() => askRovo('Help me prepare a confidential verification request. Ask only for missing essentials, then prepare a reviewable draft proposal.')} />
+        </Stack></Box></TabPanel>
+      <TabPanel><Box paddingBlockStart="space.200">{tab === 2 && <Frame resource="dataset-manager" />}</Box></TabPanel>
+      <TabPanel><Box paddingBlockStart="space.200"><ApprovalsView records={requests.data || []} actorId={data.user.accountId} onOpen={openRequest} /></Box></TabPanel>
+      <TabPanel><Box paddingBlockStart="space.200">{tab === 4 && <Findings records={requests.data || []} actorId={data.user.accountId} onOpen={openRequest}
+        onExplain={(id) => askRovo(`Explain my authorized finding for request ${id} and the next review step.`)} />}</Box></TabPanel>
+      <TabPanel><Box paddingBlockStart="space.200">{tab === 5 && <Audit onOpen={openRequest} />}</Box></TabPanel>
     </Tabs>}
-  </Stack>;
+  </Stack></Box>;
 }
 
 ForgeReconciler.render(<Workspace />);
