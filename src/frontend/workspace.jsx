@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import ForgeReconciler, {
-  Box, Button, DonutChart, Frame, Heading, Inline, LineChart, Link, Lozenge, SectionMessage,
+  Box, Button, DonutChart, Frame, Heading, Image, Inline, LineChart, Link, Lozenge, SectionMessage,
   Stack, Tab, TabList, TabPanel, Tabs, Text,
 } from '@forge/react';
 import { invoke, view } from '@forge/bridge';
@@ -12,6 +12,7 @@ import { findingModel } from './finding-model.js';
 import { openPrivateMatchAgent } from './rovo.js';
 import { dashboardModel } from './dashboard-model.js';
 import { People, SectionTitle, StatTile, Status, Surface } from './design.jsx';
+import brandMark from './assets/private-match-64.png';
 
 function Findings({ records, actorId, onOpen, onExplain }) {
   const findings = records.filter((record) => record.recipientAccountIds.includes(actorId) && record.execution?.status === 'completed' && record.execution.result);
@@ -178,6 +179,10 @@ function Workspace() {
   }, [tab, requests.reload]);
   function openRequest(id) { setFocusId(id); setTab(1); }
   return <Stack space="space.300">
+    <Inline alignBlock="center" space="space.100">
+      <Image src={brandMark} alt="Private Match logo" width={32} height={32} />
+      <Text>Confidential verification workspace</Text>
+    </Inline>
     {loading && <LoadingView />}
     {!loading && error && <ErrorView message={error} onRetry={reload} />}
     {!requests.loading && requests.error && <ErrorView message={requests.error} onRetry={requests.reload} />}

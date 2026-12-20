@@ -13,10 +13,11 @@ modules:
         function: resolver
       render: native
       title: Private Match
-      icon: https://developer.atlassian.com/platform/forge/images/issue-panel-icon.svg
+      icon: resource:brand-assets;icons/private-match-64.png
   rovo:agent:
     - key: private-match-diagnostic-agent
       name: Private Match
+      icon: resource:brand-assets;icons/private-match-128.png
       description: Helps prepare confidential verification, track participation, and explain authorized findings.
       prompt: |
         You assist with Private Match confidential two-owner comparisons in Jira.
@@ -148,6 +149,8 @@ modules:
     - key: rovo-finding
       handler: index.rovoAuthorizedFinding
 resources:
+  - key: brand-assets
+    path: static/brand
   - key: main
     path: src/frontend/index.jsx
   - key: workspace
