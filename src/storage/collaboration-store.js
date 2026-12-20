@@ -18,7 +18,10 @@ export function createCollaborationStore({ kvs, summarize = null }) {
     async create(record, accountIds) {
       let transaction = kvs.transact().set(requestKey(record.id),
         { changeNumber: record.changeNumber, record }, { entityName: ENTITY });
-      for (const accountId of accountIds) transaction = transaction.set(membershipKey(accountId, record.id),
+      // An initiator may also be a data owner and a result recipient. Forge
+      // transactions reject a key that appears twice, even if both writes
+      // have the same value, so write each account projection once.
+      for (const accountId of new Set(accountIds)) transaction = transaction.set(membershipKey(accountId, record.id),
         { id: record.id, ...(summarize ? { summary: summarize(record, accountId) } : {}) });
       await transaction.execute();
     },
@@ -33,11 +36,11 @@ export function createCollaborationStore({ kvs, summarize = null }) {
       // transaction keeps every tab's status in step with the authoritative
       // record. It costs a few bounded writes per mutation, but replaces the
       // repeated large record reads previously made by every open browser.
-      for (const accountId of newAccounts) {
+      for (const accountId of new Set(newAccounts)) {
         transaction = transaction.set(membershipKey(accountId, updated.id),
           { id: updated.id, ...(summarize ? { summary: summarize(updated, accountId) } : {}) });
       }
-      for (const accountId of oldAccounts.filter((id) => !newAccounts.includes(id))) {
+      for (const accountId of new Set(oldAccounts.filter((id) => !newAccounts.includes(id)))) {
         transaction = transaction.delete(membershipKey(accountId, updated.id));
       }
       // PSI envelopes and the state transition commit together. A losing
