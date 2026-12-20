@@ -6,6 +6,7 @@ modules:
         function: resolver
       render: native
       title: Private Match
+      layout: basic
   jira:issuePanel:
     - key: private-match-hello-world-panel
       resource: main

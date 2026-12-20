@@ -10,7 +10,9 @@ const cardStyle = {
 };
 
 export function Surface({ children }) {
-  return <Box padding="space.200" xcss={cardStyle}>{children}</Box>;
+  // Fill the containing column so short empty states and findings do not
+  // collapse into narrow cards beside unused workspace space.
+  return <Box padding="space.200" xcss={{ ...cardStyle, width: '100%' }}>{children}</Box>;
 }
 
 export function StatTile({ label, value, detail }) {
