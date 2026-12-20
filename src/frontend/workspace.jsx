@@ -4,30 +4,60 @@ import ForgeReconciler, {
   Stack, Tab, TabList, TabPanel, Tabs, Text,
 } from '@forge/react';
 import { events, invoke, view } from '@forge/bridge';
-import { useBackend, useRefreshOnAppEvent, useRefreshOnFocus, useVisiblePolling } from './api.js';
+import { useBackend, useRefreshOnAppEvent, useRefreshOnFocus, useRequestDetail, useVisiblePolling } from './api.js';
 import { ErrorView, LoadingView } from './components.jsx';
 import { ApprovalsView, RequestsView } from './collaboration.jsx';
 import { displayDate, requestModel } from './request-model.js';
 import { findingModel } from './finding-model.js';
+import { AuthorizedResult, EvidenceFacts } from './finding-panel.jsx';
 import { openPrivateMatchAgent } from './rovo.js';
 import { dashboardModel } from './dashboard-model.js';
 import { People, SectionTitle, StatTile, Status, Surface } from './design.jsx';
 import brandMark from './assets/private-match-64.png';
 
+function FindingDetail({ id, actorId }) {
+  // Mount this only for the open card. Full request reads are authorized and
+  // happen on demand; the compact list does not replicate restricted rows.
+  const detail = useRequestDetail(id);
+  if (detail.loading || (!detail.data && !detail.error)) return <LoadingView />;
+  if (detail.error) return <ErrorView message={detail.error} onRetry={detail.reload} />;
+  const record = detail.data;
+  if (!record || !record.recipientAccountIds.includes(actorId) ||
+      record.execution?.status !== 'completed' || !record.execution.result) {
+    return <Text>This finding is no longer available to your account.</Text>;
+  }
+  return <Stack space="space.150">
+    <AuthorizedResult record={record} />
+    <EvidenceFacts record={record} />
+    <Text>Detailed policy, technical scope and review controls remain in the request.</Text>
+  </Stack>;
+}
+
 function Findings({ records, actorId, onOpen, onExplain }) {
-  const findings = records.filter((record) => record.recipientAccountIds.includes(actorId) && record.execution?.status === 'completed' && record.execution.result);
+  const findings = records.filter((record) => record.recipientAccountIds.includes(actorId) &&
+    record.execution?.status === 'completed' && record.execution.result);
+  const [expandedId, setExpandedId] = useState(undefined);
+  // Show the newest finding immediately. Older findings expand in place so a
+  // long history never triggers a full KVS read for every row at tab load.
+  const openId = expandedId === undefined ? findings[0]?.id : expandedId;
   return <Stack space="space.200"><Heading size="medium">Authorized findings</Heading>
-    <Text>Only results disclosed to your account appear here.</Text>
+    <Text>Only results disclosed to your account appear here. The newest result is open below.</Text>
     {findings.length === 0 && <Surface><Text>No completed findings are authorized for your account.</Text></Surface>}
     {findings.map((record) => { const finding = findingModel(record);
-      return <Surface key={record.id}><Stack space="space.100">
+      const open = openId === record.id;
+      return <Surface key={record.id}><Stack space="space.150">
         <Inline shouldWrap alignBlock="center" space="space.100"><Heading size="small">{record.title}</Heading>
           <Lozenge appearance={finding.appearance === 'warning' ? 'warning' : 'information'}>{finding.outcome}</Lozenge></Inline>
         <Text>{finding.implication}</Text>
         <Inline shouldWrap alignBlock="center" space="space.100"><Text>{displayDate(record.execution.completedAt)}</Text>
           {record.originIssueKey && <Text>{record.originIssueKey}</Text>}</Inline>
-        <Inline shouldWrap space="space.100"><Button appearance="primary" onClick={() => onOpen(record.id)}>
-          View finding and evidence</Button><Button onClick={() => onExplain(record.id)}>Ask Private Match</Button></Inline>
+        {open && <FindingDetail id={record.id} actorId={actorId} />}
+        <Inline shouldWrap space="space.100">
+          <Button appearance={open ? 'subtle' : 'primary'} onClick={() => setExpandedId(open ? null : record.id)}>
+            {open ? 'Hide result' : 'Show result and evidence'}</Button>
+          <Button onClick={() => onOpen(record.id)}>Open full request</Button>
+          <Button appearance="subtle" onClick={() => onExplain(record.id)}>Ask Private Match</Button>
+        </Inline>
       </Stack></Surface>; })}
   </Stack>;
 }
@@ -225,8 +255,8 @@ function Workspace() {
           onDatasets={() => setTab(2)} focusId={focusId} createSignal={createSignal} /></Stack></TabPanel>
       <TabPanel>{tab === 2 && <Frame resource="dataset-manager" />}</TabPanel>
       <TabPanel><ApprovalsView records={requests.data || []} actorId={data.user.accountId} onOpen={openRequest} /></TabPanel>
-      <TabPanel><Findings records={requests.data || []} actorId={data.user.accountId} onOpen={openRequest}
-        onExplain={(id) => askRovo(`Explain my authorized finding for request ${id} and the next review step.`)} /></TabPanel>
+      <TabPanel>{tab === 4 && <Findings records={requests.data || []} actorId={data.user.accountId} onOpen={openRequest}
+        onExplain={(id) => askRovo(`Explain my authorized finding for request ${id} and the next review step.`)} />}</TabPanel>
       <TabPanel>{tab === 5 && <Audit onOpen={openRequest} />}</TabPanel>
     </Tabs>}
   </Stack>;
