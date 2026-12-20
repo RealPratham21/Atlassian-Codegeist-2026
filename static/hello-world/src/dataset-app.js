@@ -6,7 +6,8 @@ import './style.css';
 // CSV bytes and the HMAC key exist only in this Frame's memory or in files the
 // owner downloads. Every invoke below sends a deliberately constructed metadata
 // object, never the local table, selected rows, original file, or recovery key.
-const state = { datasets: [], target: null, table: null, bytes: null, prepared: null, recovery: null, downloaded: false, accountId: null };
+const state = { datasets: [], target: null, table: null, bytes: null, prepared: null, recovery: null,
+  downloaded: false, saving: false, accountId: null, readySnapshots: 0, verificationKind: null };
 const $ = (id) => document.getElementById(id);
 const show = (id, visible) => { $(id).hidden = !visible; };
 const node = (tag, value, className) => {
@@ -26,7 +27,74 @@ const reportVerification = (value, error = false) => {
   $('verify-result').className = error ? 'error' : '';
   show('verify-result', Boolean(value));
 };
+const reportRegistration = (value, error = false) => {
+  $('registration-status').textContent = value;
+  $('registration-status').className = error ? 'error' : '';
+  show('registration-status', Boolean(value));
+};
 const failure = (error) => error?.message || 'Operation failed. Please retry.';
+
+// Registration has four visible steps. These cues are deliberately derived
+// from the local form state; no server read is needed to explain the next step.
+function registrationStep(current) {
+  const steps = ['file', 'validate', 'backup', 'save'];
+  for (const [index, name] of steps.entries()) {
+    $('step-' + name).className = index < steps.indexOf(current) ? 'done'
+      : name === current ? 'current' : '';
+  }
+}
+
+function updateJourney() {
+  const unlocked = vaultUnlocked(state.accountId);
+  const active = state.datasets.filter((item) => item.status === 'active');
+  const badge = $('journey-badge');
+  const next = $('journey-message');
+  const go = $('go-requests');
+  go.hidden = true;
+  if (state.verificationKind === 'participate') {
+    badge.textContent = 'Action needed'; badge.className = 'status-pill caution';
+    next.textContent = 'A shared request needs your dataset selection and confirmation. Open Verification Requests to participate.';
+    go.hidden = false;
+  } else if (state.verificationKind === 'compute' && !unlocked) {
+    badge.textContent = 'Action needed'; badge.className = 'status-pill caution';
+    next.textContent = 'A verification is ready for your browser. Unlock your vault below to continue its private step.';
+  } else if (!unlocked) {
+    badge.textContent = 'Setup needed'; badge.className = 'status-pill caution';
+    next.textContent = 'Unlock your local vault first. Registration cannot finish while it is locked.';
+  } else if (state.verificationKind === 'waiting') {
+    badge.textContent = 'Waiting'; badge.className = 'status-pill muted';
+    next.textContent = 'Your participation is complete. The request is waiting for the other data owner; you can review its status in Verification Requests.';
+    go.hidden = false;
+  } else if (state.verificationKind === 'compute') {
+    badge.textContent = state.readySnapshots ? 'In progress' : 'Restore needed';
+    badge.className = `status-pill ${state.readySnapshots ? 'ready' : 'caution'}`;
+    next.textContent = state.readySnapshots
+      ? 'Your private verification is ready. Keep this view open; the step below will run or show what is waiting.'
+      : 'Restore the selected dataset snapshot using its original CSV and recovery JSON, then check for the next private step.';
+  } else if (!active.length) {
+    badge.textContent = 'Ready to register'; badge.className = 'status-pill muted';
+    next.textContent = 'Choose Register dataset, validate the CSV, download its recovery JSON, then save the dataset.';
+  } else if (!state.readySnapshots) {
+    badge.textContent = 'Restore needed'; badge.className = 'status-pill caution';
+    next.textContent = 'Your registered datasets need a local snapshot in this browser. Open a dataset and restore its CSV and recovery JSON.';
+  } else {
+    badge.textContent = 'Dataset ready'; badge.className = 'status-pill ready';
+    next.textContent = 'Your data is ready. Start from a Jira work item or open Verification Requests to create or join a request.';
+    go.hidden = false;
+  }
+}
+
+function syncVaultGate() {
+  const unlocked = vaultUnlocked(state.accountId);
+  $('vault-badge').textContent = unlocked ? 'Unlocked' : 'Locked';
+  $('vault-badge').className = `status-pill ${unlocked ? 'ready' : 'caution'}`;
+  $('register').disabled = !unlocked;
+  $('register-gate').textContent = unlocked ? 'Your CSV can now be prepared and saved in this browser.'
+    : 'Unlock the vault above before choosing a CSV. A downloaded JSON alone does not register a dataset.';
+  $('save').disabled = !unlocked || !state.downloaded || !state.recovery ||
+    !state.prepared || Boolean(state.prepared.errorCount) || state.saving;
+  updateJourney();
+}
 
 function downloadRecovery(bundle, filename) {
   // A Blob URL is browser-local; no upload endpoint participates in this step.
@@ -41,6 +109,7 @@ async function refreshList() {
     state.datasets = await invoke('datasetList');
     const list = $('dataset-list'); list.replaceChildren();
     if (!state.datasets.length) list.append(node('p', 'No datasets registered for your account.'));
+    state.readySnapshots = 0;
     for (const dataset of state.datasets) {
       const card = node('section', '', 'card dataset-card');
       const heading = node('div', '', 'dataset-heading');
@@ -48,6 +117,7 @@ async function refreshList() {
         dataset.status === 'active' ? 'ready' : 'muted'));
       card.append(heading);
       const available = await hasSnapshot(state.accountId, dataset.id, dataset.currentVersion);
+      if (dataset.status === 'active' && available) state.readySnapshots += 1;
       const meta = node('div', '', 'dataset-meta');
       meta.append(node('span', TYPES[dataset.type]?.label || dataset.type),
         node('span', `Version ${dataset.currentVersion}`));
@@ -57,7 +127,7 @@ async function refreshList() {
       const button = node('button', 'Manage dataset'); button.type = 'button';
       button.onclick = () => details(dataset.id); card.append(button); list.append(card);
     }
-    report('');
+    report(''); updateJourney();
   } catch (error) { report(failure(error), true); }
 }
 
@@ -104,11 +174,19 @@ async function details(id) {
 }
 
 function begin(dataset = null) {
+  if (!vaultUnlocked(state.accountId)) {
+    $('vault-status').textContent = 'Unlock the vault before registering a dataset.';
+    $('vault-status').className = 'error';
+    $('vault-passphrase').focus();
+    $('vault-passphrase').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    return;
+  }
   state.target = dataset; state.table = null; state.bytes = null; state.prepared = null; state.recovery = null; state.downloaded = false;
   $('register-form').reset(); $('name').value = dataset?.name || ''; $('description').value = dataset?.description || '';
   $('type').value = dataset?.type || 'supplier_banking'; $('type').disabled = Boolean(dataset);
   $('form-heading').textContent = dataset ? `Register version ${dataset.currentVersion + 1} of ${dataset.name}` : 'Register dataset';
-  $('save').textContent = dataset ? 'Register new version' : 'Register dataset metadata'; $('save').disabled = true;
+  $('save').textContent = dataset ? 'Save new version and browser copy' : 'Save dataset and browser copy';
+  registrationStep('file'); reportRegistration('Choose a CSV to begin. The file is read locally.'); syncVaultGate();
   show('mapping-panel', false); show('generic-options', false); show('validation-panel', false); show('register-panel', true);
   $('register-panel').scrollIntoView({ behavior: 'smooth' });
 }
@@ -164,7 +242,10 @@ async function prepare() {
     const preview = $('preview'); preview.replaceChildren();
     for (const row of result.selected.slice(0, 5)) preview.append(node('li', `•••${row.reference.slice(-3)} · ••••${row.bank.slice(-2)} · ${row.status}`));
     show('validation-panel', true);
-    if (result.errorCount) { $('save').disabled = true; report('Fix CSV errors before registration.', true); return; }
+    if (result.errorCount) {
+      registrationStep('validate'); syncVaultGate();
+      reportRegistration('Fix the validation errors above before continuing.', true); return;
+    }
     const secret = newSecret();
     const commitment = await commitmentFor(state.bytes, $('type').value, result.schema, secret, result);
     state.recovery = { format: generic ? 'PrivateMatchRecoveryV2' : 'PrivateMatchRecoveryV1', datasetId: state.target?.id || null,
@@ -172,16 +253,21 @@ async function prepare() {
       schema: result.schema, commitment, secret: toHex(secret),
       ...(generic ? { comparisonFields: result.comparisonFields, referenceField: result.referenceField,
         normalization: result.normalization, recordFilter: result.recordFilter } : {}) };
-    state.downloaded = false; $('save').disabled = true;
-    report('Validation passed. Download and keep the private recovery file before registering.');
-  } catch (error) { state.prepared = null; $('save').disabled = true; report(failure(error), true); }
+    state.downloaded = false; registrationStep('backup'); syncVaultGate();
+    reportRegistration('Validation passed. Download the recovery JSON, then click Save dataset and browser copy.');
+  } catch (error) {
+    state.prepared = null; syncVaultGate(); reportRegistration(failure(error), true);
+  }
 }
 
 async function save(event) {
   event.preventDefault();
-  if (!state.downloaded || !state.recovery || state.prepared?.errorCount) return;
+  if (!state.downloaded || !state.recovery || !state.prepared || state.prepared.errorCount) {
+    reportRegistration('Validate the CSV and download its recovery JSON before saving.', true); return;
+  }
   if (!vaultUnlocked(state.accountId)) {
-    report('Unlock the encrypted local vault before registering this snapshot.', true);
+    reportRegistration('Unlock the local vault before saving this dataset.', true);
+    syncVaultGate();
     return;
   }
   const metadata = { name: $('name').value.trim(), description: $('description').value.trim(), type: $('type').value,
@@ -191,26 +277,30 @@ async function save(event) {
     ...($('type').value === 'generic_csv' ? { comparisonFields: state.prepared.comparisonFields,
       referenceField: state.prepared.referenceField, normalization: state.prepared.normalization,
       recordFilter: state.prepared.recordFilter } : {}) };
-  $('save').disabled = true;
+  state.saving = true; syncVaultGate(); registrationStep('save');
+  reportRegistration('Saving dataset metadata and encrypting the browser copy…');
   let registered = null;
   try {
     const result = state.target
       ? await invoke('datasetNewVersion', { id: state.target.id, metadata })
       : await invoke('datasetRegister', { metadata });
     registered = result;
-    state.recovery.datasetId = result.id; state.recovery.version = result.currentVersion;
-    downloadRecovery(state.recovery, `private-match-${result.id}-v${result.currentVersion}-recovery.json`);
-    await saveSnapshot(state.accountId, result.id, result.currentVersion, state.bytes, state.recovery);
+    // The already downloaded recovery JSON deliberately has no dataset ID:
+    // the ID does not exist until registration. Restore binds that same file
+    // to this ID after checking the registered commitment, so a second
+    // download is unnecessary and cannot be mistaken for the save action.
+    const localRecovery = { ...state.recovery, datasetId: result.id, version: result.currentVersion };
+    await saveSnapshot(state.accountId, result.id, result.currentVersion, state.bytes, localRecovery);
     show('register-panel', false); await refreshList(); await details(result.id);
     await events.emit('private-match-dataset-changed').catch(() => {});
-    report(`Registered version ${result.currentVersion} and saved it in the encrypted local vault. Keep the recovery file and original CSV privately.`);
+    report(`Dataset version ${result.currentVersion} is registered and ready in this browser. Keep the downloaded recovery JSON and original CSV privately.`);
   } catch (error) {
     if (registered) {
       show('register-panel', false); await refreshList(); await details(registered.id);
       await events.emit('private-match-dataset-changed').catch(() => {});
       report(`Version ${registered.currentVersion} was registered, but its local vault copy failed: ${failure(error)}. Verify the downloaded recovery file and CSV in Dataset details to restore it.`, true);
-    } else { $('save').disabled = false; report(failure(error), true); }
-  }
+    } else { reportRegistration(failure(error), true); }
+  } finally { state.saving = false; syncVaultGate(); }
 }
 
 async function verify() {
@@ -254,25 +344,39 @@ async function archive() {
 }
 
 $('register').onclick = () => begin();
+$('go-requests').onclick = () => events.emit('private-match-open-requests').catch(() => {
+  report('Open the Verification Requests tab above to continue.', true);
+});
 $('cancel').onclick = () => show('register-panel', false);
 $('new-version').onclick = () => begin(state.target);
 $('archive').onclick = archive;
 $('register-form').onsubmit = save;
 $('file').onchange = async (event) => {
-  state.prepared = null; state.recovery = null; $('save').disabled = true; show('validation-panel', false);
+  state.prepared = null; state.recovery = null; state.downloaded = false;
+  registrationStep('file'); syncVaultGate(); show('validation-panel', false);
   try {
     const result = await readCsv(event.target.files[0]); state.bytes = result.bytes; state.table = result.table;
-    renderMapping(); report(`${result.table.rows.length} CSV rows read locally. Map columns and validate.`);
-  } catch (error) { state.table = null; state.bytes = null; show('mapping-panel', false); report(failure(error), true); }
+    renderMapping(); registrationStep('validate');
+    reportRegistration(`${result.table.rows.length} CSV rows read locally. Check the column mapping, then validate.`);
+  } catch (error) {
+    state.table = null; state.bytes = null; show('mapping-panel', false);
+    reportRegistration(failure(error), true);
+  }
 };
-$('type').onchange = () => { state.prepared = null; state.recovery = null; $('save').disabled = true; if (state.table) renderMapping(); show('validation-panel', false); };
-$('mapping').onchange = () => { state.prepared = null; state.recovery = null; $('save').disabled = true; show('validation-panel', false); };
-$('generic-options').onchange = () => { state.prepared = null; state.recovery = null; $('save').disabled = true; show('validation-panel', false); };
+function mappingChanged() {
+  state.prepared = null; state.recovery = null; state.downloaded = false;
+  registrationStep('validate'); syncVaultGate(); show('validation-panel', false);
+  reportRegistration('The mapping changed. Validate again before downloading a new recovery JSON.');
+}
+$('type').onchange = () => { if (state.table) renderMapping(); mappingChanged(); };
+$('mapping').onchange = mappingChanged;
+$('generic-options').onchange = mappingChanged;
 $('prepare').onclick = prepare;
 $('download-recovery').onclick = () => {
   if (!state.recovery) return;
-  downloadRecovery(state.recovery, `private-match-unsaved-v${state.recovery.version}-recovery.json`);
-  state.downloaded = true; $('save').disabled = false; report('Recovery download started. Store it privately, then register metadata.');
+  downloadRecovery(state.recovery, `private-match-recovery-v${state.recovery.version}.json`);
+  state.downloaded = true; registrationStep('save'); syncVaultGate();
+  reportRegistration('Recovery download started. Now click Save dataset and browser copy; the JSON download alone did not save it.');
 };
 $('verify').onclick = verify;
 $('restore-toggle').onclick = () => show('restore-panel', $('restore-panel').hidden);
@@ -282,7 +386,8 @@ $('verify-recovery').onchange = () => reportVerification('');
 async function initializeVault() {
   try {
     state.accountId = (await invoke('executionIdentity')).accountId;
-  } catch (error) { $('vault-status').textContent = failure(error); }
+    syncVaultGate();
+  } catch (error) { $('vault-status').textContent = failure(error); $('vault-status').className = 'error'; }
 }
 $('vault-unlock').onclick = async () => {
   try {
@@ -290,8 +395,16 @@ $('vault-unlock').onclick = async () => {
     await unlockVault(state.accountId, $('vault-passphrase').value);
     $('vault-passphrase').value = '';
     $('vault-status').textContent = 'Vault unlocked for this account and browser session.';
+    $('vault-status').className = '';
+    syncVaultGate();
     window.dispatchEvent(new Event('private-match-vault-unlocked'));
     await refreshList();
-  } catch (error) { $('vault-status').textContent = failure(error); }
+  } catch (error) {
+    $('vault-status').textContent = failure(error); $('vault-status').className = 'error'; syncVaultGate();
+  }
 };
+window.addEventListener('private-match-verification-state', (event) => {
+  state.verificationKind = event.detail?.kind || null; updateJourney();
+});
+syncVaultGate();
 initializeVault().then(refreshList);

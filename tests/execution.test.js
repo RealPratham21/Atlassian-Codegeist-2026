@@ -157,6 +157,13 @@ test('exact registered snapshot and request filter determine local PSI values', 
   const contribution = { datasetId: 'supplier', version: 1, commitment,
     comparisonField: 'proposed_bank_id', normalization: 'identifier-v1',
     recordFilter: { field: 'supplier_reference', operator: 'equals', value: 'VND-042' } };
+  // Registration downloads the backup before a server dataset ID exists.
+  // Restore must verify that file and bind it to the registered ID locally.
+  const downloadedRecovery = { ...recovery, datasetId: null };
+  assert.equal(await verifySnapshot(bytes, version, downloadedRecovery), true);
+  await assert.rejects(executionSelection(bytes, version, downloadedRecovery, contribution), /does not match/);
+  assert.deepEqual((await executionSelection(bytes, version,
+    { ...downloadedRecovery, datasetId: 'supplier' }, contribution)).values, ['00123']);
   assert.equal(await verifySnapshot(bytes, version, recovery), true);
   assert.deepEqual(await executionValues(bytes, version, recovery, contribution), ['00123']);
   const selection = await executionSelection(bytes, version, recovery, contribution);
