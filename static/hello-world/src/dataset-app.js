@@ -406,5 +406,20 @@ $('vault-unlock').onclick = async () => {
 window.addEventListener('private-match-verification-state', (event) => {
   state.verificationKind = event.detail?.kind || null; updateJourney();
 });
+// The workspace gives this Frame the available width. Its default 150px
+// height is then fixed by Forge, so report content height whenever a section
+// opens, a dataset loads, or the viewport changes. No data is sent in this
+// event; the parent only needs a pixel measurement for layout.
+const datasetRoot = document.querySelector('main');
+let reportedHeight = 0;
+function reportFrameHeight() {
+  const height = Math.ceil(datasetRoot.getBoundingClientRect().height + 2);
+  if (height === reportedHeight) return;
+  events.emit('private-match-dataset-height', { height }).then(() => {
+    reportedHeight = height;
+  }).catch(() => {});
+}
+new ResizeObserver(reportFrameHeight).observe(datasetRoot);
+window.addEventListener('load', reportFrameHeight);
 syncVaultGate();
-initializeVault().then(refreshList);
+initializeVault().then(refreshList).finally(reportFrameHeight);

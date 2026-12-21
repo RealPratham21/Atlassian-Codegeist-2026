@@ -3,7 +3,8 @@
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Private Match datasets</title></head>
 <body>
   <main>
-    <header class="page-heading"><img class="brand-mark" src="%PUBLIC_URL%/private-match-logo.png" alt="" aria-hidden="true"><div><h2>Datasets</h2><p>Your registered datasets and private browser snapshots</p></div></header>
+    <header class="page-heading"><h2>Datasets</h2><p>Your registered datasets and private browser snapshots</p></header>
+    <div class="setup-grid">
     <section class="card next-step-card" aria-live="polite">
       <div class="dataset-heading"><h3>Next step</h3><span id="journey-badge" class="status-pill caution">Setup needed</span></div>
       <p id="journey-message">Checking your local data…</p>
@@ -16,6 +17,7 @@
       <button id="vault-unlock" type="button">Unlock local vault</button>
       <div id="vault-status" role="status" aria-live="polite"></div>
     </section>
+    </div>
     <div id="message" role="status" hidden></div>
     <div class="section-heading"><h3>2. Prepare a dataset</h3><button id="register" type="button" disabled>Register dataset</button></div>
     <p id="register-gate" class="subtle">Unlock the vault above before choosing a CSV.</p>
