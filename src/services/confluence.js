@@ -14,7 +14,20 @@ export function storageToText(storage) {
     .trim();
 }
 
-export function createConfluenceService({ api, route }) {
+export function createConfluenceService({ api, route, getSiteUrl }) {
+  async function pageBase(search, page) {
+    // Confluence search normally provides the tenant base URL. If it does not,
+    // derive it from this installation's Jira site instead of a demo tenant.
+    const base = search._links?.base || page?._links?.base ||
+      (getSiteUrl && `${(await getSiteUrl()).replace(/\/$/, '')}/wiki`);
+    if (!base) throw new Error('Confluence did not provide a site URL for policy links.');
+    return base.replace(/\/$/, '');
+  }
+  async function pageUrl(search, page) {
+    const base = await pageBase(search, page);
+    return page._links?.webui ? `${base}${page._links.webui}` :
+      `${base}/pages/viewpage.action?pageId=${page.id}`;
+  }
   async function readPolicySummary(id, expectedVersion) {
     if (!/^\d{1,30}$/.test(String(id || ''))) throw new Error('Invalid policy ID.');
     const response = await api.asUser().requestConfluence(route`/wiki/api/v2/pages/${id}?body-format=storage`);
@@ -29,16 +42,15 @@ export function createConfluenceService({ api, route }) {
     return { available: true, version, excerpt: storageToText(page.body?.storage?.value).slice(0, 400) };
   }
   async function discover() {
-    // CQL discovers current policies in the shared space. No page ID or
-    // organizational relationship is baked into the application.
-    const cql = 'space = "NTOPS" AND type = page ORDER BY lastmodified DESC';
+    // The diagnostic shows recent accessible pages across this installation.
+    // Contextual recommendation uses the narrower issue-derived search below.
+    const cql = 'type = page ORDER BY lastmodified DESC';
     const searchResponse = await api.asUser().requestConfluence(
       route`/wiki/rest/api/search?cql=${cql}&limit=25`
     );
     if (!searchResponse.ok) throw new Error(`Confluence search failed (HTTP ${searchResponse.status}).`);
     const search = await searchResponse.json();
     const results = (search.results || []).filter((result) => result.content?.id);
-    const baseUrl = search._links?.base || 'https://one-atlas-uclu.atlassian.net/wiki';
     const pages = await Promise.all(results.map(async (result) => {
       const response = await api.asUser().requestConfluence(
         route`/wiki/api/v2/pages/${result.content.id}?body-format=storage`
@@ -52,12 +64,11 @@ export function createConfluenceService({ api, route }) {
         status: page.status,
         version: page.version?.number,
         updatedAt: page.version?.createdAt,
-        url: page._links?.webui ? `${baseUrl}${page._links.webui}` :
-          `${baseUrl}/pages/viewpage.action?pageId=${page.id}`,
+        url: await pageUrl(search, page),
         body: page.body?.storage?.value,
       };
     }));
-    return { spaceKey: 'NTOPS', count: pages.length, hasMore: Boolean(search._links?.next), pages };
+    return { spaceKey: null, count: pages.length, hasMore: Boolean(search._links?.next), pages };
   }
 
   async function searchRelevant(terms) {
@@ -71,7 +82,6 @@ export function createConfluenceService({ api, route }) {
     const response = await api.asUser().requestConfluence(route`/wiki/rest/api/search?cql=${cql}&limit=12`);
     if (!response.ok) throw new Error(`Confluence contextual search failed (HTTP ${response.status}).`);
     const search = await response.json();
-    const baseUrl = search._links?.base || 'https://one-atlas-uclu.atlassian.net/wiki';
     const candidates = (search.results || []).filter((item) => item.content?.id)
       .map((item) => ({ ...item, score: words.reduce((sum, word) =>
         sum + (String(item.content?.title || '').toLowerCase().includes(word) ? 3 : 0) +
@@ -88,8 +98,7 @@ export function createConfluenceService({ api, route }) {
         id: page.id,
         title: page.title,
         version: page.version?.number,
-        url: page._links?.webui ? `${baseUrl}${page._links.webui}` :
-          `${baseUrl}/pages/viewpage.action?pageId=${page.id}`,
+        url: await pageUrl(search, page),
         text: storageToText(page.body?.storage?.value).slice(0, 20000),
       };
     }));

@@ -51,18 +51,31 @@ test('safe Jira publication uses asUser and finds an existing marker before writ
   assert.doesNotMatch(JSON.stringify(comments[0].body), /overlap|bank|employee/i);
 });
 
-test('Confluence discovers NTOPS pages then retrieves body and version as the user', async () => {
+test('Confluence discovers accessible pages then retrieves body and version as the user', async () => {
   const paths = [];
   const api = { asUser: () => ({ requestConfluence: async (path) => {
     paths.push(path);
-    if (path.includes('/search')) return response(200, { results: [{ content: { id: '42' } }] });
+    if (path.includes('/search')) return response(200, { _links: { base: 'https://example.atlassian.net/wiki' }, results: [{ content: { id: '42' } }] });
     return response(200, { id: '42', title: 'Policy', spaceId: '9', version: { number: 3 }, body: { storage: { value: '<p>text</p>' } } });
   } }) };
   const result = await createConfluenceService({ api, route }).discover();
   assert.equal(result.pages[0].version, 3);
   assert.equal(result.pages[0].body, '<p>text</p>');
-  assert.match(paths[0], /NTOPS/);
+  assert.doesNotMatch(paths[0], /space\s*=/);
+  assert.equal(result.pages[0].url, 'https://example.atlassian.net/wiki/pages/viewpage.action?pageId=42');
   assert.match(paths[1], /body-format=storage/);
+});
+
+test('Confluence policy links use the installed tenant when search omits its base URL', async () => {
+  const api = { asUser: () => ({ requestConfluence: async (path) => path.includes('/search?')
+    ? response(200, { results: [{ content: { id: '42', title: 'Policy' } }] })
+    : response(200, { id: '42', title: 'Policy', version: { number: 1 },
+      body: { storage: { value: '<p>Supplier employee screening</p>' } } }) }) };
+  const service = createConfluenceService({ api, route,
+    getSiteUrl: async () => 'https://fresh-tenant.atlassian.net' });
+  const result = await service.searchRelevant(['supplier']);
+  assert.equal(result.pages[0].url,
+    'https://fresh-tenant.atlassian.net/wiki/pages/viewpage.action?pageId=42');
 });
 
 test('Graph checks the error array even when HTTP succeeds', async () => {

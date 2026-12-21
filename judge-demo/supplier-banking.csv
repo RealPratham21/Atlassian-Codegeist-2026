@@ -1,0 +1,4 @@
+vendor_id,vendor_name,current_bank_id,proposed_bank_id,status
+VND-101,Northstar Office Supply,DEMO-OLD-101,DEMO-MATCH-001,pending_change
+VND-102,Harbor Paper Co,DEMO-OLD-102,DEMO-OTHER-002,pending_change
+VND-103,Cedar Services,DEMO-OLD-103,DEMO-UNUSED-003,approved

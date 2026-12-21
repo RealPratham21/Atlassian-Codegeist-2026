@@ -27,7 +27,7 @@ import { createWorkspaceLinks } from './services/workspace-links.js';
 // Build each service once per function runtime. Resolver definitions and the
 // Rovo action share these services, including the same request access policy.
 const jira = createJiraService({ api, route });
-const confluence = createConfluenceService({ api, route });
+const confluence = createConfluenceService({ api, route, getSiteUrl: jira.getSiteUrl });
 const graph = createGraphService({ api });
 const authorization = createAuthorizationService({ jira });
 const identity = createIdentityService({ jira, graph });

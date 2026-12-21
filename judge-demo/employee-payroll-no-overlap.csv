@@ -1,0 +1,4 @@
+employee_id,employee_name,bank_id,status
+EMP-301,Taylor Example,DEMO-UNIQUE-301,active
+EMP-302,Morgan Sample,DEMO-UNIQUE-302,active
+EMP-303,Riley Test,DEMO-MATCH-001,inactive
