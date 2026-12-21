@@ -22,7 +22,7 @@ export function createJiraService({ api, route }) {
 
   async function getIssue(issueKey) {
     if (!/^[A-Z][A-Z0-9_]*-\d+$/.test(issueKey || '')) {
-      throw new Error('Enter a Jira issue key, such as FIN-1.');
+      throw new Error('Enter a Jira issue key, such as PROJ-1.');
     }
     const response = await api.asUser().requestJira(
       route`/rest/api/3/issue/${issueKey}?fields=summary,description,status,labels,project,assignee,reporter,issuelinks,security`
@@ -89,7 +89,7 @@ export function createJiraService({ api, route }) {
 
   async function accessProbe(issueKey) {
     if (!/^[A-Z][A-Z0-9_]*-\d+$/.test(issueKey || '')) {
-      throw new Error('Enter a Jira issue key, such as FIN-1.');
+      throw new Error('Enter a Jira issue key, such as PROJ-1.');
     }
     // A 404 is intentionally indistinguishable from a missing issue. Jira
     // applies project and issue security to this asUser request.

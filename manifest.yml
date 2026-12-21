@@ -90,7 +90,7 @@ modules:
           title: Structured proposal JSON
           type: string
           required: true
-          description: JSON with title, purpose, summary, operation (exact code overlap, cardinality, or matched_references), two ownerAccountIds, two requirements with concept, recipientAccountIds, clientAccountId, optional reviewerAccountIds, restrictions, issueKey and useRecommendation. For a FIN-1 matched-reference request keep operation matched_references; do not substitute overlap.
+          description: JSON with title, purpose, summary, operation (exact code overlap, cardinality, or matched_references), two ownerAccountIds, two requirements with concept, recipientAccountIds, clientAccountId, optional reviewerAccountIds, restrictions, issueKey and useRecommendation. Preserve the user's selected operation when preparing the draft.
     - key: private-match-create-draft
       name: Create private verification draft
       function: rovo-create

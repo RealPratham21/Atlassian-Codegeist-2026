@@ -116,7 +116,7 @@ export function recommendSupplierEmployee(context) {
     return {
       status: 'insufficient-context',
       reason: 'No accessible, versioned policy was found that supports supplier–employee screening.',
-      missingInformation: ['Find an applicable screening policy in NTOPS or confirm that none applies.'],
+      missingInformation: ['Find an accessible screening policy or confirm that none applies.'],
     };
   }
   const applicable = facts.filter((fact) => fact.screening || fact.supplierBank || fact.approvals || fact.disclosure)

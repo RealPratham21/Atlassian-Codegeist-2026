@@ -1,0 +1,4 @@
+employee_id,employee_name,bank_id,status
+EMP-201,Alex Example,DEMO-MATCH-001,active
+EMP-202,Jordan Sample,DEMO-UNIQUE-202,active
+EMP-203,Casey Test,DEMO-OTHER-002,inactive

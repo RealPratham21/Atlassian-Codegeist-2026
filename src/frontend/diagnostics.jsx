@@ -49,10 +49,10 @@ export function Diagnostics() {
 
   return <Stack space="space.300">
     <Heading size="medium">Private Match — Phase 1 diagnostics</Heading>
-    <Text>Run each check as Daniel, Emma, and Sarah. Responses reflect the signed-in user.</Text>
+    <Text>Run each check as the relevant signed-in participant. Responses reflect that user's access.</Text>
     <Stack space="space.100">
       <Label labelFor="restricted-issue">Known restricted issue key for the access test</Label>
-      <Textfield id="restricted-issue" value={issueKey} onChange={(event) => setIssueKey(event.target.value)} placeholder="FIN-1" />
+      <Textfield id="restricted-issue" value={issueKey} onChange={(event) => setIssueKey(event.target.value)} placeholder="PROJ-1" />
       <Label labelFor="sample-request">Sample request ID for storage and Rovo tests</Label>
       <Textfield id="sample-request" value={requestId} onChange={(event) => setRequestId(event.target.value)} />
     </Stack>
